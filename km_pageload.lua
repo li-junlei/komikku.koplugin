@@ -87,6 +87,8 @@ function P.start(owner)
         if owner.document ~= doc or not doc.is_open or owner.ui:getCurrentPage() ~= page then task.finish(false); return end
         local bytes, total, complete = cache:pageProgress(dir, page)
         if complete then task.finish(true); return end
+        local failure = cache.pageError and cache:pageError(dir,page)
+        if failure then task.finish(false,failure);return end
         if not cache.pid or os.time() - started > 315 then
             task.finish(false, "页面下载失败或超时，请检查网络。")
             return

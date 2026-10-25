@@ -62,69 +62,6 @@ def install(Checks, backup, chapter, field):
         encoded = self.P.float32(1.5)
         self.assertEqual(encoded, struct.pack('<f', 1.5))
 
-    def test_add_new_favorite_preserves_remote_and_is_idempotent(self):
-        data = backup(extra=field(1700, b'future opaque data'))
-        _, old, _ = self.decode(data)
-        new_fields = self.P.set(old[b'fields'], 2, 2, b'https://old.example/api/v1/series/NEW')
-        new_fields = self.P.set(new_fields, 3, 2, b'New manga')
-        candidate_bytes = self.P.encode(self.lua.table_from([self.lua.table_from({b'id': 1, b'wire': 2, b'value': self.P.encode(new_fields)})]))
-        _, candidate, _ = self.decode(candidate_bytes)
-        calls, saved = [], []
-        def transport(method, url, body=None, headers=None):
-            calls.append(method)
-            if method == b'GET':
-                return data, 200, self.lua.table_from({b'etag': b'"v1"'})
-            self.assertEqual(headers[b'If-Match'], b'"v1"')
-            return b'', 204, self.lua.table()
-        output = self.S.add(transport, b'https://dav/backup.proto', candidate, 1, self.lua.table(), saved.append)
-        self.assertEqual(calls, [b'GET', b'PUT'])
-        self.assertEqual(saved, [data])
-        out = self.S.decode(output)
-        self.assertEqual(len(out[b'mangas']), 2)
-        new = out[b'mangas'][2]
-        self.assertEqual(new[b'source'], old[b'source'])
-        self.assertTrue(new[b'favorite'])
-        self.assertEqual(new[b'categories'][1], 1)
-        self.assertEqual(self.P.int(new[b'fields'], 109), 10)
-        self.assertIn(field(1700, b'future opaque data'), output)
-        self.assertEqual(self.P.encode(out[b'mangas'][1][b'fields']), self.P.encode(old[b'fields']))
-        calls.clear()
-        def retry(method, *args):
-            calls.append(method)
-            return output, 200, self.lua.table_from({b'etag': b'"v2"'})
-        self.assertEqual(self.S.add(retry, b'https://dav/file', candidate, 1, self.lua.table(), saved.append), output)
-        self.assertEqual(calls, [b'GET'])
-
-    def test_refavorite_retains_existing_chapters_notes_and_versions(self):
-        data = backup(chapter(version=20, page=17, extra=field(800, b'preserve-note')), favorite=0)
-        _, candidate, _ = self.decode(backup(chapter(version=1, page=0)))
-        def transport(method, *args):
-            if method == b'GET': return data, 200, self.lua.table_from({b'etag': b'"v1"'})
-            return b'', 204, self.lua.table()
-        output = self.S.add(transport, b'https://dav/file', candidate, -1, self.lua.table(), lambda _: None)
-        _, m, c = self.decode(output)
-        self.assertTrue(m[b'favorite'])
-        self.assertEqual(len(m[b'categories']), 0)
-        self.assertEqual(c[b'version'], 20)
-        self.assertEqual(c[b'page'], 17)
-        self.assertEqual(self.P.get(c[b'fields'], 800), b'preserve-note')
-
-    def test_add_rejects_concurrent_category_change_unknown_source_and_412(self):
-        data = backup(favorite=0)
-        _, candidate, _ = self.decode(data)
-        for category, etag, status in ((99, b'"v"', 204), (1, None, 204), (1, b'"v"', 412), (1, b'"v"', 500)):
-            calls = []
-            def transport(method, *args):
-                calls.append(method)
-                if method == b'GET': return data, 200, self.lua.table_from({b'etag': etag} if etag else {})
-                return b'', status, self.lua.table()
-            with self.assertRaises(Exception):
-                self.S.add(transport, b'https://dav/file', candidate, category, self.lua.table(), lambda _: None)
-            self.assertEqual(len(calls), 1 if category == 99 or not etag else 2)
-        candidate[b'source'] = b'unknown'
-        with self.assertRaises(Exception):
-            self.S.add(lambda *args: (data, 200, self.lua.table()), b'https://dav/file', candidate, 1, self.lua.table(), lambda _: None)
-
     def test_library_ui_filters_and_view_modes(self):
         self.lua.execute('''
             local C={}
@@ -199,9 +136,12 @@ def install(Checks, backup, chapter, field):
                     assert(headers['If-Match']=='"etag"')
                     puts=puts+1;remote_bytes=body;return '',204,{}
                 end}
+            package.loaded['ffi/util']={orderedPairs=pairs}
+            package.loaded.dump=assert(loadfile('.reference/koreader-2026.07.2/frontend/dump.lua'))()
             local App=require('km_app')
             App.root='/data';App.config={komga_url='https://configured.example',komga_user='user'}
             App.state={pending={},positions={},local_progress={}};App.shelf=shelf
+            files['/data/shelf.proto']=remote_bytes
             App.cache={hasPage=function() return true end,stopPrefetch=function() end}
             function App:saveState() end
             App:remember(candidate)

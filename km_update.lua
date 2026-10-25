@@ -34,6 +34,10 @@ end
 
 function U.check(config, current)
     local bytes = U.get(config, "https://github.com/" .. U.repository .. "/releases/latest/download/update.json")
+    return U.release(bytes, current)
+end
+
+function U.release(bytes, current)
     local release = require("json").decode(bytes)
     assert(type(release) == "table" and type(release.tag_name) == "string"
         and not release.draft and not release.prerelease, "GitHub 版本信息无效")
@@ -68,8 +72,8 @@ function U.clean(path)
     end
 end
 
-function U.stage(config, release, zip, plugin)
-    local size = U.get(config, release.url, zip)
+function U.stage(config, release, zip, plugin, local_file)
+    local size = local_file and require("libs/libkoreader-lfs").attributes(zip, "size") or U.get(config, release.url, zip)
     assert(size == release.size, "更新下载不完整，原插件未修改")
     local bytes = assert(F.read(zip), "无法读取更新安装包")
     assert(require("ffi/sha2").sha256(bytes) == release.sha256, "更新 SHA256 校验失败，原插件未修改")
@@ -128,7 +132,7 @@ function U.install(plugin)
     require("ffi/util").fsyncDirectory(plugin .. "/main.lua")
 end
 
-function U.download(owner, worker, release)
+function U.download(owner, worker, release, local_file)
     local App = require("km_app")
     local UI = require("ui/uimanager")
     local function message(text) UI:show(require("ui/widget/infomessage"):new{ text = text }) end
@@ -136,11 +140,11 @@ function U.download(owner, worker, release)
     if (owner.document and owner.document.is_komikku and owner.document.is_open) or App.syncing then
         message("请先返回文件管理器，并等待书架同步完成后再更新。") return
     end
-    local zip = App.root .. "/update.zip"
+    local zip = local_file or (App.root .. "/update.zip")
     local stage = U.paths(owner.path)
     App.updating = true
     local Progress = require("ui/widget/progressbardialog")
-    local dialog = Progress:new{ title = "下载更新 " .. release.version, subtitle = "准备连接 GitHub…",
+    local dialog = Progress:new{ title = (local_file and "安装本地更新 " or "下载更新 ") .. release.version, subtitle = local_file and "正在校验安装包…" or "准备连接 GitHub…",
         progress_max = release.size, refresh_time_seconds = 1 }
     local closed = false
     function dialog:onCloseWidget() closed = true; return Progress.onCloseWidget(self) end
@@ -150,11 +154,11 @@ function U.download(owner, worker, release)
         UI:unschedule(poll)
         dialog.dismiss_callback = nil
         if not closed then dialog:close() end
-        os.remove(zip .. ".part"); os.remove(zip)
+        if not local_file then os.remove(zip .. ".part"); os.remove(zip) end
         App.updating = nil
         U.clean(stage)
     end
-    os.remove(zip .. ".part"); os.remove(zip)
+    if not local_file then os.remove(zip .. ".part"); os.remove(zip) end
     poll = function()
         if closed then return end
         local lfs = require("libs/libkoreader-lfs")
@@ -169,7 +173,7 @@ function U.download(owner, worker, release)
         UI:scheduleIn(1, poll)
     end
     dialog:show(); poll()
-    local ok, result = pcall(worker, function() return U.stage(App.config, release, zip, owner.path) end, dialog)
+    local ok, result = pcall(worker, function() return U.stage(App.config, release, zip, owner.path, local_file) end, dialog)
     if ok and result then
         -- Directory replacement runs in the parent without a cancellation point.
         ok, result = pcall(U.install, owner.path)
@@ -183,6 +187,42 @@ function U.download(owner, worker, release)
             ok_text = "现在重启", ok_callback = function() UI:restartKOReader() end,
         })
     end
+end
+
+function U.localRelease(path, current)
+    local lfs = require("libs/libkoreader-lfs")
+    local folder, name = path:match("^(.*)/([^/]+)$")
+    assert(folder and name:match("^komikku%-koplugin%-%d+%.%d+%.%d+%.zip$"), "请选择正式插件安装包 ZIP")
+    local manifest = folder .. "/update.json"
+    local size = lfs.attributes(manifest, "size")
+    assert(size and size > 0 and size <= 65536, "请将同一 Release 的 update.json 与 ZIP 放在同一目录")
+    local release = U.release(assert(F.read(manifest)), "0.0.0")
+    assert(release.available and release.url:match("/([^/]+)$") == name, "update.json 与所选安装包不匹配")
+    assert(not U.newer(current, release.version), "不能安装旧版本，请选择当前或更新的版本")
+    assert(lfs.attributes(path, "size") == release.size, "安装包大小不符，请重新复制")
+    return release
+end
+
+function U.chooseLocal(owner, worker)
+    local UI = require("ui/uimanager")
+    UI:show(require("ui/widget/pathchooser"):new{
+        title="长按选择插件 ZIP（同目录需有 update.json）", select_directory=false, select_file=true,
+        path=G_reader_settings:readSetting("home_dir") or require("device").home_dir or "/mnt/us",
+        file_filter=function(path) return path:match("%.zip$") ~= nil end,
+        onConfirm=function(path)
+            local current = assert(loadfile(owner.path .. "/_meta.lua"))().version
+            local ok, release = pcall(U.localRelease, path, current)
+            if not ok then
+                UI:show(require("ui/widget/infomessage"):new{text=tostring(release):gsub("^.-:%d+: ","")}); return
+            end
+            UI:show(require("ui/widget/confirmbox"):new{
+                text="安装本地版本 " .. release.version .. "？将校验大小、SHA256 和安装包内容。",
+                ok_text="校验并安装", ok_callback=function()
+                    require("ui/trapper"):wrap(function() U.download(owner,worker,release,path) end)
+                end,
+            })
+        end,
+    })
 end
 
 function U.show(owner, worker)

@@ -28,7 +28,7 @@ local function bind(m, template)
     return manga(out)
 end
 
-function B.exchange(transport, url, local_shelf, pending, changes, config, save_backup)
+function B.exchange(transport, url, local_shelf, pending, changes, config, save_backup, category_changes)
     local bytes, code, headers = transport("GET", url)
     assert(code == 200 or code == 404, "读取 WebDAV 失败（HTTP " .. tostring(code) .. "）；设备书架已保留")
     if code == 404 then bytes = "" end
@@ -41,7 +41,7 @@ function B.exchange(transport, url, local_shelf, pending, changes, config, save_
     local local_categories = {}
     for _, c in ipairs(local_shelf.categories) do
         local_categories[c.order] = c.name
-        if categories[c.name] == nil then
+        if categories[c.name] == nil and (code == 404 or (category_changes or {})[c.name]) then
             max_order = max_order + 1; categories[c.name] = max_order
             remote.fields[#remote.fields+1] = {id=2,wire=2,value=P.encode({
                 {id=1,wire=2,value=c.name},{id=2,wire=0,value=P.varint(max_order)}})}
@@ -67,16 +67,29 @@ function B.exchange(transport, url, local_shelf, pending, changes, config, save_
                     fields = out
                     for _, order in ipairs(old.categories) do
                         local name = assert(local_categories[order], "分类不存在；请重新选择")
-                        fields[#fields+1] = {id=17,wire=0,value=P.varint(categories[name])}
+                        if categories[name] ~= nil then fields[#fields+1] = {id=17,wire=0,value=P.varint(categories[name])} end
                     end
                 end
                 local target = manga(fields)
-                local chapters = {}
-                for _, c in ipairs(target.chapters) do chapters[c.url] = c end
+                local chapters, candidate_urls = {}, {}
+                for _, c in ipairs(candidate.chapters) do candidate_urls[c.url] = true end
+                local newer_list = #candidate.chapters > #target.chapters
+                for _, c in ipairs(target.chapters) do
+                    chapters[c.url] = c
+                    if not candidate_urls[c.url] then newer_list = false end
+                end
                 local link = {manga=target.key, chapters={}, addresses={}}
                 links[old.key] = link
                 for i, c in ipairs(candidate.chapters) do
                     local dest = chapters[c.url]
+                    if dest and newer_list and dest.order ~= c.order then
+                        for index, f in ipairs(fields) do
+                            if f.id == 16 and P.get(P.parse(f.value),1,nil,2) == dest.url then
+                                fields[index] = {id=16,wire=2,value=P.encode(P.setint(dest.fields,10,c.order))}
+                                break
+                            end
+                        end
+                    end
                     if not dest then
                         fields[#fields+1] = {id=16,wire=2,value=P.encode(c.fields)}
                         dest = c; chapters[c.url] = c
@@ -120,7 +133,9 @@ function B.exchange(transport, url, local_shelf, pending, changes, config, save_
     for k in pairs(settled) do
         for _, original in ipairs(original_keys[k]) do cleared[original] = true end
     end
-    return {bytes=merged, settled=cleared, links=links, changes=acknowledged}
+    local unmatched = {}
+    for key in pairs(pending) do if not cleared[key] then unmatched[key] = true end end
+    return {bytes=merged, settled=cleared, links=links, changes=acknowledged, unmatched=unmatched}
 end
 
 return B

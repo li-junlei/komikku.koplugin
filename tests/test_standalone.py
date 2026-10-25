@@ -345,6 +345,8 @@ def install(Checks):
             assert(#items.komikku.sub_item_table==7)
         '''.encode())
 
+    Checks.setup_standalone = setup
+
     for name, fn in list(locals().items()):
         if name.startswith('test_'):
             setattr(Checks, name, fn)

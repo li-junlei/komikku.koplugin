@@ -20,6 +20,7 @@ function L.sourceSettings(owner)
     local shelf = App:reloadShelf()
     local items, seen = {}, {}
     local function save(id)
+        if App.syncing then message("正在同步，请完成后再更改来源。");return end
         App.config.komga_source_id = id
         App:saveConfig()
         message("同步来源已保存。书库仍访问设置中的 Komga 地址。")
@@ -104,7 +105,8 @@ function L.render(state, cached_only)
     if result.page > 1 then items[#items + 1] = { text = "上一页", callback = function() L.show(state, result.page - 1) end } end
     if result.page < result.pages then items[#items + 1] = { text = "下一页", callback = function() L.show(state, result.page + 1) end } end
     if #result.items == 0 then items[#items + 1] = { text = "没有符合条件的漫画", select_enabled = false } end
-    owner:menu("Komga 书库 · " .. result.page .. " / " .. result.pages, items)
+    if state.list_menu then UIManager:close(state.list_menu) end
+    state.list_menu = owner:menu("Komga 书库 · " .. result.page .. " / " .. result.pages, items)
 end
 
 function L.search(state)
@@ -127,7 +129,8 @@ local function selectOne(state, title, key, options)
         items[#items + 1] = { text = (state.filters[key] == option.value and "✓ " or "") .. option.name,
             callback = function() state.filters[key] = option.value; L.filters(state) end }
     end
-    state.owner:menu(title, items)
+    if state.filter_menu then UIManager:close(state.filter_menu) end
+    state.filter_menu = state.owner:menu(title, items)
 end
 
 local function selectMany(state, title, key, options)
@@ -145,7 +148,8 @@ local function selectMany(state, title, key, options)
             selectMany(state, title, key, options)
         end }
     end
-    state.owner:menu(title, items)
+    if state.filter_menu then UIManager:close(state.filter_menu) end
+    state.filter_menu = state.owner:menu(title, items)
 end
 
 function L.filters(state)
@@ -199,7 +203,8 @@ function L.filters(state)
         items[#items + 1] = { text = "作者 · " .. role, callback = function() selectMany(state, role, "author", roles[role]) end }
     end
     items[#items + 1] = { text = "章节命名", callback = function() L.chapterSettings(state) end }
-    state.owner:menu("Komga 筛选（与手机扩展相同规则）", items)
+    if state.filter_menu then UIManager:close(state.filter_menu) end
+    state.filter_menu = state.owner:menu("Komga 筛选（与手机扩展相同规则）", items)
 end
 
 function L.chapterSettings(state)
@@ -225,6 +230,7 @@ end
 function L.select(state, item)
     state.template = C.template(App.config, App:reloadShelf()) or C.defaultTemplate(App.config)
     request(state.worker, function() return C.prepare(App.config, state.template, item) end, function(manga)
+        if App.syncing then message("正在同步，请完成后再次打开漫画。");return end
         App:remember(manga)
         local existing = App:find(manga.key)
         local target = existing and #existing.chapters > 0 and existing or manga
@@ -259,7 +265,7 @@ end
 
 function L.autoSync(owner)
     if App.config.webdav_url and App.config.webdav_url ~= "" and App.config.auto_sync ~= false
-            and Network:isConnected() then owner:sync() end
+            and Network:isConnected() then owner:sync(nil, true) end
 end
 
 function L.newCategory(owner, after)
@@ -302,6 +308,7 @@ function L.refresh(owner, m, worker)
     request(worker,function()
         return C.prepare(App.config,{source=m.source,url=m.url},{kind=kind,id=id,title=m.title})
     end,function(fresh)
+        if App.syncing then message("正在同步，请完成后再刷新章节。");return end
         App:remember(fresh)
         owner:chapters(App:find(fresh.key) or fresh)
     end,"正在刷新漫画与章节…")

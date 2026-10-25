@@ -12,7 +12,7 @@
 ## 结构
 
 1. `km_proto.lua`：保留原始字段的最小 Protobuf wire 解析器。
-2. `km_sync.lua`：解析书架、比较章节版本、仅补写进度字段，使用 ETag 条件写回。
+2. `km_sync.lua`：解析书架、比较章节版本、仅补写进度字段；条件写回统一由 `km_bookshelf.lua` 执行。
 3. `km_http.lua` / `km_komga.lua`：HTTPS、认证、证书验证及 Komga 页面 API。
 4. `km_cache.lua`：章节清单、在线缓存、预取、可恢复离线下载与清理。
 5. `km_document.lua`：把一章视为多页原生 MuPDF 图片文档，逐页接入 KOReader。
@@ -20,6 +20,8 @@
 7. `km_app.lua` / `main.lua`：本地状态、设置、书架、章节菜单及阅读事件。
 8. `km_catalog.lua` / `km_library.lua`：Komga 书库筛选、分页、条目与章节转换、来源选择、直接阅读及收藏管理。
 9. `km_bookshelf.lua`：统一书架的条件同步、分类名映射、来源重定向和进度翻译。
+10. `km_background.lua`：不拦截输入的后台同步、超时与子进程回收。
+11. `km_shelf_filter.lua`：统一书架内搜索、排序和阅读/下载状态筛选。
 
 影响范围包含插件入口、元数据、所有上述模块、自检、使用说明和安装包；不修改 KOReader 或手机 Komikku 的代码。
 

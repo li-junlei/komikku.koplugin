@@ -72,15 +72,20 @@ function H.request(config, service, method, address, body, extra, destination, o
     local timeout = service == "github" and destination and 600 or (on_headers and 300 or 45)
     if body then headers["Content-Length"] = tostring(#body); headers["Content-Type"] = "application/octet-stream" end
     for k, v in pairs(extra or {}) do headers[k] = v end
-    local parts, size, limit = {}, 0, destination and 32 * 1024 * 1024 or 64 * 1024 * 1024
+    local parts, size = {}, 0
+    local limit = destination and (service == "github" and 32 or 256) * 1024 * 1024 or 64 * 1024 * 1024
+    local failure
     local started = os.time()
     local file = destination and assert(io.open(destination .. ".part", "wb"), "无法创建下载文件")
     local sink = function(chunk)
         if chunk then
-            if os.time() - started > timeout then return nil, "网络请求超时" end
+            if os.time() - started > timeout then failure = "网络请求超时"; return nil, failure end
             size = size + #chunk
-            if size > limit then return nil, "响应超出大小限制" end
-            if file then return file:write(chunk) and 1 or nil, "存储空间不足" end
+            if size > limit then failure = "下载内容超过 " .. (limit / 1024 / 1024) .. " MiB 上限"; return nil, failure end
+            if file then
+                if file:write(chunk) then return 1 end
+                failure = "存储空间不足或写入失败"; return nil, failure
+            end
             parts[#parts + 1] = chunk
         end
         return 1
@@ -105,7 +110,7 @@ function H.request(config, service, method, address, body, extra, destination, o
     end
     if not ok or not result then
         if destination then os.remove(destination .. ".part") end
-        error("网络、TLS 或写入失败；请检查地址、证书、设备时间及存储空间")
+        error(failure or "网络、TLS 或写入失败；请检查地址、证书、设备时间及存储空间")
     end
     code = tonumber(code)
     if destination then

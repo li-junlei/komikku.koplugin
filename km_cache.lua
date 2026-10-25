@@ -106,6 +106,7 @@ function C:stopPrefetch()
             require("ui/uimanager"):scheduleIn(0.5, reap)
         else cleanup() end
         self.pid = nil
+        self.prefetch_dir = nil
         self.prefetch_pages = nil
         self.prefetch_order = nil
         require("ui/uimanager"):allowStandby()
@@ -129,15 +130,19 @@ function C:startPages(m, dir, pages)
     self:stopPrefetch()
     local ffiutil = require("ffi/util")
     local ui = require("ui/uimanager")
+    for _, page in ipairs(pages) do os.remove(dir .. string.format("/%05d.error",page)) end
     local pid = ffiutil.runInSubProcess(function(child_pid)
         for _, page in ipairs(pages) do
             local path = self:pagePath(dir, page)
             local tmp = path .. ".prefetch-" .. child_pid
             if not self:hasPage(dir, page) then
-                local ok = pcall(K.downloadPage, self.config, m.address, m.pages[page], tmp)
+                local ok, err = pcall(K.downloadPage, self.config, m.address, m.pages[page], tmp)
                 if ok then
                     if not os.rename(tmp, path) then os.remove(tmp); break end
-                else os.remove(tmp .. ".part"); os.remove(tmp .. ".total"); break end
+                else
+                    F.write(dir .. string.format("/%05d.error",page),tostring(err):gsub("^.-:%d+: ",""))
+                    os.remove(tmp .. ".part"); os.remove(tmp .. ".total"); break
+                end
             end
         end
     end, false)
@@ -151,13 +156,16 @@ function C:startPages(m, dir, pages)
     self.poll = function()
         if ffiutil.isSubProcessDone(pid) then
             self.pid, self.poll, self.prefetch_pages, self.prefetch_order = nil, nil, nil, nil
+            self.prefetch_dir = nil
             ui:allowStandby()
-            self:evict(dir)
+            self:requestEviction(dir)
         else ui:scheduleIn(0.5, self.poll) end
     end
     ui:scheduleIn(0.5, self.poll)
     return true
 end
+
+function C:pageError(dir, page) return F.read(dir .. string.format("/%05d.error",page)) end
 
 function C:pageProgress(dir, page)
     local path = self:pagePath(dir, page)
@@ -171,9 +179,10 @@ function C:pageProgress(dir, page)
     return lfs.attributes(path .. ".part", "size") or 0, tonumber(F.read(path .. ".total")), false
 end
 
-function C:entries(metadata)
+function C:entries(metadata, step)
     local entries = {}
     for name in lfs.dir(self.root) do
+        if step then step() end
         local dir = self.root .. "/" .. name
         if name:match("^%x+$") and lfs.attributes(dir, "mode") == "directory" then
             local entry = { dir = dir, bytes = 0, done = 0, time = 0, offline = F.read(dir .. "/offline") ~= nil }
@@ -182,7 +191,9 @@ function C:entries(metadata)
                 local ok, manifest = pcall(require("json").decode, bytes)
                 if ok and type(manifest) == "table" then entry.manifest = manifest end
             end
+            if metadata ~= false or not entry.offline then
             for file in lfs.dir(dir) do
+                if step then step() end
                 local a = lfs.attributes(dir .. "/" .. file)
                 if a and a.mode == "file" then
                     entry.bytes = entry.bytes + a.size
@@ -191,6 +202,7 @@ function C:entries(metadata)
                         entry.time = math.max(entry.time, a.modification or 0)
                     end
                 end
+            end
             end
             entry.time = tonumber(F.read(dir .. "/read-order")) or entry.time
             entries[#entries + 1] = entry
@@ -204,29 +216,62 @@ function C:markRead(dir)
     F.write(dir .. "/read-order", string.format("%.6f", require("socket").gettime()))
 end
 
-function C:evict(protected)
+function C:evict(protected, step)
     local limit = tonumber(self.config.online_cache_limit_mb) or 128
     if limit <= 0 then return end
-    local entries, size = self:entries(false), 0
+    local entries, size = self:entries(false, step), 0
     for _, e in ipairs(entries) do if not e.offline then size = size + e.bytes end end
     for _, e in ipairs(entries) do
         if size <= limit * 1024 * 1024 then break end
-        if not e.offline and e.dir ~= protected and e.dir ~= self.active_dir then
-            self:removeDir(e.dir); size = size - e.bytes
+        if not e.offline and not F.read(e.dir .. "/offline") and e.dir ~= protected and e.dir ~= self.active_dir
+            and e.dir ~= self.prefetch_dir and e.dir ~= self.opening_dir and e.dir ~= self.download_dir then
+            self:removeDir(e.dir, step); size = size - e.bytes
         end
     end
+end
+
+-- Yield between filesystem operations so a large cache cannot monopolize the event loop.
+function C:runBatched(task, after)
+    local ui = require("ui/uimanager")
+    local count = 0
+    local co = coroutine.create(function()
+        return task(function()
+            count = count + 1
+            if count % 24 == 0 then coroutine.yield() end
+        end)
+    end)
+    local poll
+    poll = function()
+        local ok, value = coroutine.resume(co)
+        if not ok or coroutine.status(co) == "dead" then
+            if after then after(ok, value) end
+        else ui:scheduleIn(0.02, poll) end
+    end
+    ui:scheduleIn(0, poll)
+end
+
+function C:requestEviction(protected)
+    if self.evicting then return end
+    self.evicting = true
+    self:runBatched(function(step) self:evict(protected, step) end, function(ok, err)
+        self.evicting = nil
+        self.maintenance_error = not ok and tostring(err) or nil
+    end)
 end
 
 function C:remove(address)
     return self:removeDir(self:directory(address))
 end
 
-function C:removeDir(dir)
+function C:removeDir(dir, step, allow_offline)
     assert(dir:sub(1, #self.root + 1) == self.root .. "/" and dir:sub(#self.root + 2):match("^%x+$"), "无效缓存目录")
-    self:stopPrefetch()
+    assert(dir ~= self.active_dir and dir ~= self.opening_dir and dir ~= self.download_dir, "当前章节正在阅读")
+    if dir == self.prefetch_dir then self:stopPrefetch() end
     if lfs.attributes(dir, "mode") ~= "directory" then return end
     for name in lfs.dir(dir) do
-        if name:match("^%d+%.png") or name == "offline" or name == "chapter.kmk" or name == "read-order" then
+        if step then step() end
+        assert(dir ~= self.active_dir and dir ~= self.opening_dir and dir ~= self.download_dir and not (step and not allow_offline and F.read(dir .. "/offline")), "缓存状态已变化，暂停清理")
+        if name:match("^%d+%.png") or name:match("^%d+%.error$") or name == "offline" or name == "chapter.kmk" or name == "read-order" then
             assert(os.remove(dir .. "/" .. name), "删除下载失败")
         end
     end

@@ -67,6 +67,7 @@ function Grid:init()
     local header = ButtonTable:new{ width = width, buttons = { self.header_buttons or {
         { text = "列表", callback = self.on_list },
         { text = "分类", callback = self.on_categories },
+        { text = "筛选", callback = self.on_search },
         { text = "继续阅读", callback = self.on_resume },
         { text = "关闭", callback = function() self:onClose() end },
     } } }

@@ -51,12 +51,14 @@ def install(Checks):
             local entries={online,pinned};local deleted={}
             local App={config={},cache={}}
             function App.cache:entries() return entries end
+            function App.cache:runBatched(task,after) after(pcall(task,function() end)) end
+            package.loaded.km_files={read=function() return nil end}
             function App.cache:isOffline() return true end
             function App.cache:removeDir(dir)
                 deleted[#deleted+1]=dir
                 for i,e in ipairs(entries) do if e.dir==dir then table.remove(entries,i);break end end
             end
-            function App.cache:evict(protected) self.protected=protected end
+            function App.cache:requestEviction(protected) self.protected=protected end
             function App:saveConfig() self.saved=true end
             function App:find() return nil end
             package.loaded.km_app=App
@@ -68,14 +70,14 @@ def install(Checks):
             package.loaded['apps/reader/readerui']={instance={document=doc}}
             local owner={menu=function(self,title,items) self.items=items;self.title=title end}
             local S=require('km_storage')
-            S.show(owner);assert(#owner.items==4 and owner.items[1].text=='手动离线下载')
+            S.show(owner);assert(#owner.items==5 and owner.items[1].text=='手动离线下载')
             owner.items[2].callback();assert(#owner.items==1 and owner.items[1].mandatory:find('1 / 2'))
             owner.items[1].callback();owner.items[3].callback()
             assert(dialog.text and not dialog.ok_callback and #deleted==0)
             doc.is_open=false;owner.items[3].callback()
             assert(dialog.ok_callback);dialog.ok_callback()
             assert(deleted[1]=='/cache/a' and #entries==1)
-            entries={online,pinned};S.show(owner);owner.items[4].callback();dialog.ok_callback()
+            entries={online,pinned};S.show(owner);owner.items[5].callback();dialog.ok_callback()
             assert(#entries==1 and entries[1].offline)
             local input
             package.loaded['ui/widget/inputdialog']={new=function(_,v)

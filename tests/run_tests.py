@@ -141,6 +141,13 @@ class Checks(unittest.TestCase):
             data = b''.join(field(rng.randint(1, 10000), rng.randbytes(rng.randint(0, 100))) for _ in range(15))
             self.assertEqual(self.P.encode(self.P.parse(data)), data)
 
+    def exchange(self, transport, pending, data, backup_fn):
+        self.lua.execute(b"package.loaded['socket.url']={parse=function() return {scheme='https',host='old.example'} end}")
+        B = self.lua.eval(b"require('km_bookshelf')")
+        result = B.exchange(transport, b'https://dav/backup.proto', self.S.decode(data), pending,
+                            self.lua.table(), self.lua.table_from({b'komga_url': b'https://old.example'}), backup_fn)
+        return result[b'bytes'], result[b'settled']
+
     def test_conditional_upload_and_no_put_on_invalid_data(self):
         data = backup()
         _, m, c = self.decode(data)
@@ -152,7 +159,7 @@ class Checks(unittest.TestCase):
                 return data, 200, self.lua.table_from({b'etag': b'"version-1"'})
             self.assertEqual(headers[b'If-Match'], b'"version-1"')
             return b'', 204, self.lua.table()
-        merged, settled = self.S.run(transport, b'https://dav/backup.proto', pending, saved.append)
+        merged, settled = self.exchange(transport, pending, data, saved.append)
         self.assertEqual([x[0] for x in calls], [b'GET', b'PUT'])
         self.assertEqual(saved, [data])
         self.assertEqual(self.decode(merged)[2][b'page'], 5)
@@ -161,7 +168,7 @@ class Checks(unittest.TestCase):
             calls.append(method)
             return b'not protobuf', 200, self.lua.table_from({b'etag': b'"v"'})
         with self.assertRaises(Exception):
-            self.S.run(invalid, b'https://dav/backup.proto', pending, saved.append)
+            self.exchange(invalid, pending, data, saved.append)
         self.assertEqual(calls, [b'GET'])
 
     def test_conflict_missing_etag_and_uncertain_upload_keep_pending(self):
@@ -176,7 +183,7 @@ class Checks(unittest.TestCase):
                     return data, 200, self.lua.table_from({b'etag': etag} if etag else {})
                 return b'', status, self.lua.table()
             with self.assertRaises(Exception):
-                self.S.run(transport, b'https://dav/backup.proto', pending, lambda _: None)
+                self.exchange(transport, pending, data, lambda _: None)
             self.assertIsNotNone(pending[key])
             self.assertEqual(len(calls), 1 if not etag or etag.startswith(b'W/') else 2)
 
@@ -218,7 +225,9 @@ class Checks(unittest.TestCase):
     def test_app_does_not_mark_resume_dirty_and_refreshes_versions(self):
         data = backup()
         shelf, m, c = self.decode(data)
+        self.lua.execute(b"package.loaded.km_files={write=function() end};package.loaded['ffi/util']={orderedPairs=pairs};package.loaded.dump=assert(loadfile('.reference/koreader-2026.07.2/frontend/dump.lua'))()")
         App = self.lua.eval(b"require('km_app')")
+        App[b'root'] = b'/data'
         App[b'shelf'] = shelf
         App[b'state'] = self.lua.eval(b"{pending={},positions={}}")
         App[b'cache'] = self.lua.eval(b"{hasPage=function() return true end}")
@@ -461,8 +470,8 @@ class Checks(unittest.TestCase):
             local menus={}
             function plugin:menu(title,items) menus[#menus+1]={title=title,items=items} end
             plugin:shelf()
-            assert(#menus[1].items==4)
-            menus[1].items[4].callback()
+            assert(#menus[1].items==5)
+            menus[1].items[5].callback()
             assert(#menus[2].items==4)
             menus[2].items[2].callback()
             assert(#menus[3].items==3)
@@ -470,7 +479,7 @@ class Checks(unittest.TestCase):
             menus[3].items[1].callback()
             assert(events.open==test_shelf.mangas[1].chapters[1].url)
             plugin:settings()
-            assert(#menus[4].items==6)
+            assert(#menus[4].items==7)
             local mainitems={};plugin:addToMainMenu(mainitems)
             assert(mainitems.komikku and #mainitems.komikku.sub_item_table==7)
             local App=package.loaded.km_app
@@ -711,7 +720,7 @@ class Checks(unittest.TestCase):
             function App:reloadShelf() return self.shelf end
             function App:saveConfig() self.saved=true end
             function App:current(m,c) return c end
-            for i=1,13 do App.shelf.mangas[i]={key='m'..i,title='Manga '..i,favorite=true,categories={},chapters={}} end
+            for i=1,13 do App.shelf.mangas[i]={key='m'..i,url='https://server/api/v1/series/m'..i,title='Manga '..i,favorite=true,categories={},chapters={}} end
             package.loaded.km_app=App
             local P=require('main')
             P:shelf(nil,2)
@@ -728,7 +737,7 @@ class Checks(unittest.TestCase):
             assert(#downloads==7 and grid.entries[1].file==nil and #grid.entries==6)
             function P:menu(title,items) self.list_items=items end
             grid.on_list()
-            assert(App.saved and App.config.shelf_view=='list' and #P.list_items==16)
+            assert(App.saved and App.config.shelf_view=='list' and #P.list_items==17)
             assert(#App.menus==0)
         '''.encode())
 
@@ -854,4 +863,6 @@ if __name__ == '__main__':
     install_privacy(Checks)
     from test_standalone import install as install_standalone
     install_standalone(Checks)
+    from test_improvements import install as install_improvements
+    install_improvements(Checks)
     unittest.main(verbosity=2)

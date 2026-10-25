@@ -70,7 +70,11 @@ def install(Checks):
             set(good)
             assert(U.stage({},release,'/zip','/plugins/komikku.koplugin'))
             assert(files['/plugins/komikku.koplugin.update/main.lua']=='return {}')
-            release.sha256='bad';assert(not pcall(U.stage,{},release,'/zip','/plugins/komikku.koplugin'))
+            package.loaded['libs/libkoreader-lfs'].attributes=function(p) assert(p=='/zip');return 3 end
+            U.get=function() error('Local install must not use the network') end
+            assert(U.stage({},release,'/zip','/plugins/komikku.koplugin',true))
+            release.sha256='bad';assert(not pcall(U.stage,{},release,'/zip','/plugins/komikku.koplugin',true))
+            U.get=function(_,url,zip) files[zip]='zip';return 3 end
             release.sha256='hash'
             for _,bad in ipairs({entry('../escape.lua','return {}'),entry('main.lua','return {}','link'),
                 entry('extra.lua','invalid lua !!!'),entry('extra.lua','return require("km_missing")')}) do

@@ -19,8 +19,13 @@ local function confirm(text, task, after)
     })
 end
 
-function S.show(owner, offline)
-    local entries = App.cache:entries()
+function S.show(owner, offline, entries)
+    if not entries then
+        App.cache:runBatched(function(step) return App.cache:entries(true,step) end,function(ok,value)
+            if ok then S.show(owner,offline,value) else message(tostring(value)) end
+        end)
+        return
+    end
     local online_bytes, offline_bytes = 0, 0
     for _, e in ipairs(entries) do
         if e.offline then offline_bytes = offline_bytes + e.bytes else online_bytes = online_bytes + e.bytes end
@@ -33,13 +38,17 @@ function S.show(owner, offline)
             { text = "在线阅读缓存", mandatory = size(online_bytes), callback = function() S.show(owner, false) end },
             { text = "在线缓存上限：" .. (limit == 0 and "关闭自动清理" or (limit .. " MiB")),
                 callback = function() S.limit(owner) end },
+            { text = "封面缓存与浏览资料", callback = function() S.extras(owner) end },
             { text = "清空在线阅读缓存", callback = function()
                 confirm("清空在线缓存？手动离线下载和当前阅读章节将保留。", function()
-                    local protected = active()
-                    for _, e in ipairs(App.cache:entries()) do
-                        if not e.offline and e.dir ~= protected then App.cache:removeDir(e.dir) end
-                    end
-                end, function() S.show(owner) end)
+                    App.cache:runBatched(function(step)
+                        for _, e in ipairs(App.cache:entries(false,step)) do
+                            if not e.offline and e.dir ~= active() and not require("km_files").read(e.dir .. "/offline") then
+                                App.cache:removeDir(e.dir,step)
+                            end
+                        end
+                    end,function(ok,err) if not ok then message(tostring(err)) end;S.show(owner) end)
+                end, function() end)
             end },
         })
         return
@@ -50,7 +59,7 @@ function S.show(owner, offline)
             local m = e.manifest or {}
             local count = type(m.pages) == "table" and #m.pages or 0
             local status = e.done .. " / " .. count .. " 页 · " .. size(e.bytes)
-            if e.offline then status = status .. (count > 0 and App.cache:isOffline(e.dir, count) and " · 已完成" or " · 未完成") end
+            if e.offline then status = status .. (count > 0 and e.done == count and " · 已完成" or " · 未完成") end
             items[#items + 1] = { text = m.title or "未知章节", mandatory = status,
                 callback = function() S.entry(owner, e) end }
         end
@@ -74,10 +83,52 @@ function S.entry(owner, entry)
             if active() == entry.dir then message("请先返回文件管理器，再删除当前章节缓存。") return end
             confirm("删除“" .. (m.title or "此章节") .. "”的缓存？", function()
                 assert(active() ~= entry.dir, "当前章节正在阅读，请先返回文件管理器。")
-                App.cache:removeDir(entry.dir)
-            end, function() S.show(owner, entry.offline) end)
+                App.cache:runBatched(function(step) App.cache:removeDir(entry.dir,step,true) end,
+                    function(ok,err) if not ok then message(tostring(err)) end;S.show(owner,entry.offline) end)
+            end, function() end)
         end },
     })
+end
+
+function S.extras(owner)
+    local lfs = require("libs/libkoreader-lfs")
+    local root = App.root .. "/covers"
+    App.cache:runBatched(function(step)
+        local total, files = 0, {}
+        if lfs.attributes(root,"mode") == "directory" then
+            for name in lfs.dir(root) do
+                step()
+                if name:match("^%x+%.jpg$") or name:match("^%x+%.jpg%.part$") then
+                    local path = root .. "/" .. name
+                    total = total + (lfs.attributes(path,"size") or 0); files[#files+1] = path
+                end
+            end
+        end
+        return {bytes=total,files=files}
+    end,function(ok,result)
+        if not ok then message(tostring(result));return end
+        owner:menu("封面与浏览资料",{
+            {text="封面缓存：" .. size(result.bytes),select_enabled=false},
+            {text="清理封面缓存",callback=function()
+                confirm("删除已保存的封面？下次联网浏览时重新获取。",function()
+                    App.cache:runBatched(function(step)
+                        for _,path in ipairs(result.files) do step();os.remove(path) end
+                    end,function(done,err) if not done then message(tostring(err)) end;S.extras(owner) end)
+                end,function() end)
+            end},
+            {text="清理无收藏、无进度、无下载的浏览资料",callback=function()
+                confirm("清理无需保留的浏览资料？",function()
+                    assert(not App.syncing,"请等待同步完成")
+                    App.cache:runBatched(function(step) return App.cache:entries(true,step) end,function(done,entries)
+                        if not done then message(tostring(entries));return end
+                        if App.syncing then message("请等待同步完成");return end
+                        local saved,count=pcall(App.pruneCatalog,App,entries)
+                        message(saved and ("已清理 " .. count .. " 部漫画的浏览资料") or tostring(count))
+                    end)
+                end,function() end)
+            end},
+        })
+    end)
 end
 
 function S.limit(owner)
@@ -92,7 +143,7 @@ function S.limit(owner)
                 local value = text:match("^%d+$") and tonumber(text)
                 if not value or value > 4096 then message("请输入 0–4096 的整数。") return end
                 App.config.online_cache_limit_mb = value; App:saveConfig()
-                local ok, err = pcall(App.cache.evict, App.cache, active())
+                local ok, err = pcall(App.cache.requestEviction, App.cache, active())
                 UI:close(dialog)
                 if not ok then message(tostring(err)) end
                 S.show(owner)
