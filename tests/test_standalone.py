@@ -305,6 +305,46 @@ def install(Checks):
             plugin.chapter={};plugin:onNetworkConnected()
         ''')
 
+    def test_reader_top_menu_favorites_current_comic_without_closing_reader(self):
+        setup(self)
+        self.lua.execute('''
+            local m=candidate('ONE');App:remember(m)
+            App:record(m,m.chapters[1],3,10,'/cache')
+            local key=S.progressKey(m,m.chapters[1])
+            package.path=package.path..';.reference/koreader-2026.07.2/frontend/?.lua'
+            package.loaded['ui/geometry']={}
+            package.loaded['ui/uimanager']={show=function() end}
+            package.loaded['ui/widget/infomessage']={new=function(_,v) return v end}
+            package.loaded['ui/widget/menu']={}
+            package.loaded['ui/trapper']={}
+            package.loaded['ui/network/manager']={isConnected=function() return false end}
+            package.loaded['document/documentregistry']={known_providers={komikku=true}}
+            package.loaded.km_navigation={install=function() end}
+            local doc={is_komikku=true,is_open=true,
+                km_manifest={manga_key=m.key,chapter_key=m.chapters[1].key}}
+            local ui={menu={registerToMainMenu=function() end},registerPostInitCallback=function() end,
+                onClose=function() error('Adding a favorite must not close the comic') end}
+            local plugin=require('main'):new{ui=ui,document=doc}
+            local menu
+            function plugin:menu(title,items) menu=items end
+            local items={};plugin:addToMainMenu(items)
+            local action=items.komikku.sub_item_table[1]
+            assert(action.enabled_func() and action.text_func()=='将当前漫画加入书架')
+            action.callback()
+            assert(menu[1].text=='未分类')
+            menu[1].callback()
+            assert(App:find(m.key).favorite and doc.is_open and plugin.document==doc)
+            assert(App:current(App:find(m.key),m.chapters[1]).page==2)
+            assert(App.state.local_progress[key].page==2)
+            assert(action.text_func()=='管理当前漫画的书架收藏')
+            action.callback();assert(menu[1].text=='更改分类')
+            doc.is_open=false;assert(not action.enabled_func())
+            menu=nil;action.callback();assert(menu==nil)
+            plugin.document={is_komikku=false}
+            items={};plugin:addToMainMenu(items)
+            assert(#items.komikku.sub_item_table==7)
+        '''.encode())
+
     for name, fn in list(locals().items()):
         if name.startswith('test_'):
             setattr(Checks, name, fn)

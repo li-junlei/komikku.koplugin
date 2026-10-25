@@ -502,7 +502,7 @@ class Checks(unittest.TestCase):
             plugin.ui.handleEvent=function(_,event) assert(event=='RedrawCurrentPage') end
             local saved=0;App.saveConfig=function() saved=saved+1 end
             plugin:addToMainMenu(mainitems)
-            local toggle=mainitems.komikku.sub_item_table[8]
+            local toggle=mainitems.komikku.sub_item_table[9]
             assert(toggle.text=='漫画去灰' and not toggle.checked_func())
             toggle.callback();assert(toggle.checked_func() and saved==1 and #refreshes==3)
             toggle.callback();assert(not toggle.checked_func() and saved==2 and #refreshes==4)

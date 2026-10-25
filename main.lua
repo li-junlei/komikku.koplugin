@@ -61,6 +61,23 @@ function Plugin:addToMainMenu(items)
         },
     }
     if self.document and self.document.is_komikku then
+        local document = self.document
+        local function current()
+            if self.document == document and document.is_open then
+                return App:find(document.km_manifest.manga_key)
+            end
+        end
+        table.insert(items.komikku.sub_item_table, 1, {
+            text_func = function()
+                local manga = current()
+                return manga and manga.favorite and "管理当前漫画的书架收藏" or "将当前漫画加入书架"
+            end,
+            enabled_func = function() return current() ~= nil end,
+            callback = function()
+                local manga = current()
+                if manga then require("km_library").manage(self, manga, worker) end
+            end,
+        })
         table.insert(items.komikku.sub_item_table, {
             text = "漫画去灰", checked_func = function() return App.config.comic_degray == true end,
             callback = function()
