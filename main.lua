@@ -51,15 +51,30 @@ function Plugin:addToMainMenu(items)
     items.komikku = {
         text = "Komikku 漫画",
         sub_item_table = {
-            { text = "打开书架", callback = function() self:openShelf() end },
-            { text = "浏览 Komga 书库", callback = function() require("km_library").open(self, worker) end },
+            { text = "我的书架", callback = function() self:openShelf() end },
+            { text = "在线书库 · 找漫画", callback = function() require("km_library").open(self, worker) end },
             { text_func = function() return self:resumeText() end, callback = function() self:resume() end },
-            { text = "缓存管理", callback = function() require("km_storage").show(self) end },
+            { text = "离线下载与缓存", callback = function() require("km_storage").show(self) end },
             { text = "设置", callback = function() self:settings() end },
-            { text = "更新", callback = function() self:updateMenu() end },
-            { text = "同步状态", callback = function() self:status() end },
+            { text = "插件更新", callback = function() self:updateMenu() end },
+            { text = "同步与进度", callback = function() self:status() end },
         },
     }
+    table.insert(items.komikku.sub_item_table, {
+        text = "原图阅读（高内存占用）",
+        checked_func = function() return App.config.comic_original == true end,
+        callback = function()
+            App.config.comic_original = not App.config.comic_original
+            App:saveConfig()
+            local doc = self.document
+            if doc and doc.is_komikku and doc.is_open then
+                doc.km_sizes = nil
+                doc:invalidatePage(self.ui:getCurrentPage())
+                self.ui:handleEvent(require("ui/event"):new("RedrawCurrentPage"))
+                UIManager:setDirty(self.ui.dialog, "full")
+            end
+        end,
+    })
     if self.document and self.document.is_komikku then
         local document = self.document
         local function current()
@@ -97,6 +112,10 @@ function Plugin:menu(title, items)
         width = require("device").screen:getWidth(), items_max_lines = 2,
         close_callback = function() UIManager:close(menu) end,
     }
+    function menu:onMenuHold(item)
+        if item.hold_callback then item.hold_callback() end
+        return true
+    end
     local on_close = menu.onCloseWidget
     function menu:onCloseWidget(...)
         if self.closed then return end
@@ -178,43 +197,65 @@ function Plugin:shelf(category, page, cached_only, downloads)
         end)
         return
     end
-    if self.shelf_menu then UIManager:close(self.shelf_menu); self.shelf_menu=nil end
-    local items, mangas = {}, {}
-    items[#items + 1] = { text = "缩略图模式（每页 6 本）", callback = function()
-        App.config.shelf_view = "covers"; App:saveConfig(); self:shelf(category)
-    end }
+    if self.shelf_menu and not self.shelf_menu.closed then UIManager:close(self.shelf_menu) end
+    self.shelf_menu = nil
+    local candidates, heading = {}, "我的书架"
+    if category == -1 then heading = "未分类" end
+    for _,group in ipairs(shelf.categories or {}) do
+        if category ~= nil and group.order == category then heading = group.name end
+    end
+    for _,m in ipairs(shelf.mangas) do
+        if m.favorite then
+            local visible = category == nil or (category == -1 and #m.categories == 0)
+            if not visible then
+                for _,id in ipairs(m.categories) do if id == category then visible=true; break end end
+            end
+            if visible then candidates[#candidates+1]=m end
+        end
+    end
+    local filters = require("km_shelf_filter")
+    local mangas, counts = filters.select(App,candidates,filter,downloads)
+    local filtered = (filter.search or "") ~= "" or (filter.status and filter.status ~= "all")
+    heading = heading .. " · " .. #mangas .. " 本" .. (filtered and " · 已筛选" or "")
+    if App.config.shelf_view == "covers" and #mangas > 0 then
+        self:coverShelf(mangas,category,page,cached_only,nil,heading,counts)
+        return
+    end
+    local items = {}
     if category == nil then
-        items[#items + 1] = { text = self:resumeText(), callback = function() self:resume() end }
-        items[#items + 1] = { text = "按分类浏览", callback = function() self:categories() end }
+        items[#items+1] = {text=self:resumeText(),callback=function() self:resume() end}
+    else
+        items[#items+1] = {text="返回全部书架",callback=function() self:shelf() end}
     end
-    items[#items+1] = {text="搜索 / 排序 / 筛选",callback=function() require("km_shelf_filter").show(self) end}
-    for _, m in ipairs(require("km_shelf_filter").select(App,shelf.mangas,filter,downloads)) do
-        local visible = category == nil
-        if category ~= nil then
-            for _, id in ipairs(m.categories) do if id == category then visible = true end end
-            if category == -1 and #m.categories == 0 then visible = true end
-        end
-        if m.favorite and visible then
-            mangas[#mangas + 1] = m
-            local read = 0
-            for _, c in ipairs(m.chapters) do if App:current(m, c).read then read = read + 1 end end
-            items[#items + 1] = { text = m.title, mandatory = read .. "/" .. #m.chapters,
-                callback = function() self:chapters(m) end }
-        end
+    items[#items+1] = {text="书架分类",callback=function() self:categories() end}
+    items[#items+1] = {text="搜索、筛选与排序",mandatory=filtered and "已筛选" or nil,
+        callback=function() filters.show(self,category) end}
+    items[#items+1] = {text="切换为封面视图",callback=function()
+        App.config.shelf_view="covers"; App:saveConfig(); self:shelf(category)
+    end}
+    for _,m in ipairs(mangas) do
+        items[#items+1] = {text=m.title,mandatory=#m.chapters==0 and "待刷新" or
+            (counts[m.key] == #m.chapters and "已读完" or counts[m.key].."/"..#m.chapters.." 章"),
+            callback=function() self:chapters(m) end,
+            hold_callback=function() require("km_library").manage(self,m,worker) end}
     end
-    if #mangas == 0 and (filter.search or filter.status) then items[#items+1]={text="没有符合条件的漫画，可清除筛选",select_enabled=false} end
-    if #mangas == 0 then items[#items+1] = {text="浏览 Komga 书库并加入书架",callback=function()
-        require("km_library").open(self,worker)
-    end} end
-    if App.config.shelf_view == "covers" and #mangas > 0 then self:coverShelf(mangas, category, page, cached_only); return end
-    self.shelf_menu = self:menu("Komikku 书架", items)
+    if #mangas==0 then
+        if filtered then
+            items[#items+1]={text="没有匹配结果，清除筛选",callback=function()
+                App.config.shelf_filter={};App:saveConfig();self:shelf(category)
+            end}
+        end
+        items[#items+1]={text="去在线书库找漫画",callback=function() require("km_library").open(self,worker) end}
+    end
+    self.shelf_menu = self:menu(heading, items)
 end
 
-function Plugin:coverShelf(mangas, category, page, cached_only, context)
+function Plugin:coverShelf(mangas, category, page, cached_only, context, heading, counts)
     local Grid = require("km_shelf")
     local selected, current, total = Grid.page(mangas, page)
     if context then selected, current, total = mangas, context.page, context.pages end
     local entries, missing = {}, {}
+    local online = not cached_only and NetworkMgr:isConnected()
     local root = App.root .. "/covers"
     require("util").makePath(root)
     local lfs = require("libs/libkoreader-lfs")
@@ -223,10 +264,10 @@ function Plugin:coverShelf(mangas, category, page, cached_only, context)
             .. (App.config.komga_user or "") .. "\0" .. (m.url:match("(/api/v1/.*)$") or m.url)) .. ".jpg"
         local exists = (lfs.attributes(path, "size") or 0) > 0
         if not exists then missing[#missing + 1] = { manga = m, path = path } end
-        local read = 0
-        for _, c in ipairs(m.chapters) do if App:current(m, c).read then read = read + 1 end end
-        entries[#entries + 1] = { manga = m, file = exists and path or nil,
-            status = context and "点击查看 / 加入书架" or (read .. " / " .. #m.chapters .. " 章已读") }
+        local read = counts and counts[m.key] or 0
+        entries[#entries + 1] = { manga = m, file = exists and path or nil, loading = online and not exists,
+            fraction = not context and #m.chapters>0 and read/#m.chapters or nil,
+            status = context and "查看章节与收藏" or (#m.chapters == 0 and "待刷新" or (read == #m.chapters and "已读完" or "已读 "..read.." / "..#m.chapters.." 章")) }
     end
     local grid
     local function close() if grid and not grid.closed then UIManager:close(grid) end end
@@ -241,17 +282,18 @@ function Plugin:coverShelf(mangas, category, page, cached_only, context)
     end
     grid = Grid:new{
         entries = entries, page_number = current, page_count = total,
-        title_text = context and context.title, header_buttons = header_buttons,
+        title_text = context and context.title or heading, header_buttons = header_buttons,
         on_page = function(number) close(); if context then context.on_page(number) else self:shelf(category, number) end end,
         on_list = function()
             close()
             if context then context.on_list() else App.config.shelf_view = "list"; App:saveConfig(); self:shelf(category) end
         end,
-        on_search = function() close(); require("km_shelf_filter").show(self) end,
+        on_search = function() close(); require("km_shelf_filter").show(self,category) end,
         on_categories = function() close(); self:categories() end,
         on_resume = function() close(); self:resume() end,
         on_select = function(m) close(); if context then context.on_select(m) else self:chapters(m) end end,
         on_closed = function()
+            if grid.cancel_covers then grid.cancel_covers() end
             for i, menu in ipairs(App.menus or {}) do if menu == grid then table.remove(App.menus, i); break end end
         end,
     }
@@ -259,24 +301,17 @@ function Plugin:coverShelf(mangas, category, page, cached_only, context)
     App.menus[#App.menus + 1] = grid
     if not context then self.shelf_menu = grid end
     UIManager:show(grid)
-    if not cached_only and #missing > 0 and NetworkMgr:isConnected() then
-        Trapper:wrap(function()
-            worker(function()
-                for _, cover in ipairs(missing) do
-                    pcall(require("km_komga").downloadCover, App.config, cover.manga, cover.path)
-                end
-                return true
-            end, "正在加载本页封面…（最多 6 本，点击可取消）")
-            if not grid.closed then
-                close()
-                if context then context.reload() else self:shelf(category, current, true) end
-            end
+    if online and #missing > 0 then
+        require("km_covers").load(grid,missing,App.config,function()
+            if grid.closed or (UIManager.getTopmostVisibleWidget and UIManager:getTopmostVisibleWidget() ~= grid) then return end
+            close()
+            if context then context.reload() else self:shelf(category,current,true) end
         end)
     end
 end
 
 function Plugin:categories()
-    local items = { { text = "未分类", callback = function() self:shelf(-1) end } }
+    local items = { {text="全部书架",callback=function() self:shelf() end}, { text = "未分类", callback = function() self:shelf(-1) end } }
     for _, c in ipairs(App.shelf.categories) do
         items[#items + 1] = { text = c.name, callback = function() self:shelf(c.order) end }
     end
@@ -299,26 +334,34 @@ function Plugin:orderedChapters(m)
 end
 
 function Plugin:chapters(m)
-    local items, first = {}, nil
+    local items, first, active, recent = {}, nil, nil, -1
     local chapters = self:orderedChapters(m)
-    for _, c in ipairs(chapters) do
-        if not App:current(m, c).read and not first then first = c end
+    local rows = {}
+    for _,c in ipairs(chapters) do
+        local p = App:current(m,c)
+        if not p.read then
+            first = first or c
+            local pos = (App.state.positions or {})[Sync.progressKey(m,c)]
+            if (pos or p.page > 0) and (pos and pos.time or 0) > recent then
+                active, recent = c, pos and pos.time or 0
+            end
+        end
+        rows[#rows+1] = {text=c.name, mandatory=p.read and "已读" or (p.page>0 and "第 "..(p.page+1).." 页" or nil),
+            callback=function() self:openChapter(m,c) end,
+            hold_callback=function() self:chapterActions(m,c) end}
     end
-    if first then items[#items + 1] = { text = "继续阅读：" .. first.name, callback = function() self:openChapter(m, first) end } end
-    if #chapters == 0 then
-        items[#items+1] = {text="暂无章节，请刷新章节",select_enabled=false}
+    local next_chapter = active or first
+    if next_chapter then
+        items[#items+1]={text=(active and "继续阅读 · " or "首个未读 · ")..next_chapter.name,
+            callback=function() self:openChapter(m,next_chapter) end}
     end
-    for _, c in ipairs(chapters) do
-        local p = App:current(m, c)
-        items[#items + 1] = { text = (p.read and "✓ " or "") .. c.name,
-            mandatory = p.page > 0 and ("第 " .. (p.page + 1) .. " 页") or nil,
-            callback = function() self:chapterActions(m, c) end }
-    end
-    items[#items+1] = {text="刷新章节",callback=function() require("km_library").refresh(self,m,worker) end}
-    items[#items+1] = {text=m.favorite and "管理书架收藏" or "加入书架",callback=function()
-        require("km_library").manage(self,m,worker)
-    end}
-    self:menu(m.title, items)
+    items[#items+1]={text=#chapters==0 and "暂无章节，点此刷新" or "刷新章节",
+        callback=function() require("km_library").refresh(self,m,worker) end}
+    items[#items+1]={text=m.favorite and "管理书架收藏" or "加入书架",
+        callback=function() require("km_library").manage(self,m,worker) end}
+    if #rows>0 then items[#items+1]={text="轻点阅读 · 长按下载或管理缓存",select_enabled=false} end
+    for _,row in ipairs(rows) do items[#items+1]=row end
+    self:menu(m.title,items)
 end
 
 function Plugin:chapterActions(m, c)
@@ -339,11 +382,12 @@ function Plugin:prepareChapter(m, c, metadata_only)
 end
 
 function Plugin:openChapter(m, c)
+    local ready
     local function run()
         Trapper:wrap(function()
             App.cache:stopPrefetch()
             App.cache.opening_dir = App.cache:directory(c.url)
-            local result = worker(function() return self:prepareChapter(m, c, true) end,
+            local result = ready or worker(function() return self:prepareChapter(m, c, true) end,
                 "正在准备漫画…（点击可取消）")
             if not result then App.cache.opening_dir=nil;return end
             local path = result.dir .. "/chapter.kmk"
@@ -361,8 +405,16 @@ function Plugin:openChapter(m, c)
     local dir = App.cache:directory(c.url)
     local cached = F.read(dir .. "/chapter.kmk")
     if cached then
-        local manifest = require("json").decode(cached)
+        local ok,manifest = pcall(require("json").decode,cached)
+        if not ok or type(manifest)~="table" or type(manifest.pages)~="table" or #manifest.pages==0
+            or type(manifest.address)~="string" or App.cache:directory(manifest.address)~=dir then
+            message("章节缓存损坏，请长按章节删除本章缓存后重新打开。")
+            return
+        end
         local page = math.max(1, math.min(App:current(m, c).page + 1, #manifest.pages))
+        if manifest.manga_key==m.key and manifest.chapter_key==c.key and manifest.title==m.title.." · "..c.name then
+            ready={dir=dir,page=page}
+        end
         if App.cache:hasPage(dir, page) then run(); return end
     end
     NetworkMgr:runWhenConnected(run)
@@ -525,9 +577,9 @@ end
 
 function Plugin:settings()
     self:menu("Komikku 设置", {
-        { text = "Komga 连接", callback = function() self:connectionSettings("komga") end },
-        { text = "Komga 同步来源", callback = function() require("km_library").sourceSettings(self) end },
-        { text = "同步", callback = function() self:syncSettings() end },
+        { text = "书库连接（Komga）", callback = function() self:connectionSettings("komga") end },
+        { text = "手机图源匹配（Komga）", callback = function() require("km_library").sourceSettings(self) end },
+        { text = "跨设备同步（WebDAV）", callback = function() self:syncSettings() end },
         { text = "清理本插件旧阅读记录", callback = function() self:cleanReadingRecords() end },
         { text = "自定义 CA 证书路径（可选）", callback = function() self:caSetting() end },
         { text = "书架恢复", callback = function()
@@ -541,7 +593,7 @@ function Plugin:settings()
             })
         end },
         { text = "说明", callback = function()
-            message("配置 Komga 即可浏览、阅读和管理书架。WebDAV 为可选同步功能，地址留空即可独立使用。两种地址均使用 HTTPS。\n\n默认在线阅读，预取后续 2 页；在线缓存默认上限 128 MiB，0 表示关闭自动清理。当前章节和手动离线下载受保护。\n\n账号信息保存在设备本地设置文件，请保管设备及备份。")
+            message("配置 Komga 即可浏览、阅读和管理书架。WebDAV 为可选同步功能，地址留空即可独立使用。两种地址均使用 HTTPS。\n\n默认在线阅读，按内存余量预取 0 至 2 页；在线缓存默认上限 128 MiB，0 表示关闭自动清理。当前章节和手动离线下载受保护。\n\n账号信息保存在设备本地设置文件，请保管设备及备份。")
         end },
     })
 end
@@ -646,29 +698,43 @@ end
 function Plugin:status()
     local items = {}
     local function line(text) items[#items+1] = {text=text,select_enabled=false} end
-    line(App.syncing and "正在同步…" or (hasSync() and "同步已配置" or "同步未配置，书架与进度保存在设备上"))
-    line("上次成功：" .. (App.state.last_sync and os.date("%Y-%m-%d %H:%M",App.state.last_sync) or "尚未同步"))
-    if App.state.sync_error then line("最近结果：" .. App.state.sync_error) end
+    local function count(t)
+        local n=0
+        for _ in pairs(t or {}) do n=n+1 end
+        return n
+    end
+    local state=App.state
+    if hasSync() then
+        items[#items+1]={text=App.syncing and "正在同步…" or (state.sync_error and "重试同步" or "立即同步"),
+            select_enabled=not App.syncing,callback=function() self:sync() end}
+        line("上次成功："..(state.last_sync and os.date("%m-%d %H:%M:%S",state.last_sync) or "尚未同步"))
+    else
+        items[#items+1]={text="设置 WebDAV 同步",callback=function() self:syncSettings() end}
+        line("当前仅保存在本机")
+    end
+    if state.sync_error then line("最近结果："..state.sync_error) end
     if App.shelf_error then line(App.shelf_error) end
     if App.progress_error then line(App.progress_error) end
-    if App.cache.maintenance_error then line("缓存清理：" .. App.cache.maintenance_error) end
-    local pending = {}
-    for k in pairs(App.state.pending or {}) do pending[k] = true end
-    for k in pairs(App.state.local_progress or {}) do pending[k] = true end
-    for _, m in ipairs(App:allMangas()) do
-        for _, c in ipairs(m.chapters) do
-            local k = Sync.progressKey(m,c)
-            if pending[k] then
-                line(((App.state.sync_unmatched or {})[k] and "未匹配远端：" or "待同步：") .. m.title .. " · " .. c.name)
-                pending[k] = nil
+    if App.cache.maintenance_error then line("缓存清理："..App.cache.maintenance_error) end
+    local changes=count(state.shelf_changes)+count(state.category_changes)
+    line("待同步：书架 "..changes.." 项 · 阅读进度 "..count(state.pending).." 条")
+    if count(state.local_progress)>0 then
+        line("本地阅读记录 "..count(state.local_progress).." 条（未收藏，不计入待同步）")
+    end
+    if next(state.pending or {}) then
+        local pending={}
+        for k in pairs(state.pending) do pending[k]=true end
+        for _,m in ipairs(App:allMangas()) do
+            for _,c in ipairs(m.chapters) do
+                local k=Sync.progressKey(m,c)
+                if pending[k] then
+                    line(((state.sync_unmatched or {})[k] and "未匹配：" or "待同步：")..m.title.." · "..c.name)
+                    pending[k]=nil
+                end
             end
         end
+        if next(pending) then line("未找到对应章节："..count(pending).." 条（已保留）") end
     end
-    local missing = 0; for _ in pairs(pending) do missing = missing+1 end
-    if missing > 0 then line("尚未匹配漫画或章节的进度：" .. missing .. " 项（已保留）") end
-    local changes = 0; for _ in pairs(App.state.shelf_changes or {}) do changes=changes+1 end
-    line("待同步收藏修改：" .. changes)
-    if hasSync() then items[#items+1] = {text="立即同步 / 重试",callback=function() self:sync() end} end
     self:menu("同步状态", items)
 end
 

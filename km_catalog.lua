@@ -98,19 +98,46 @@ function C.options(config)
     return result
 end
 
-function C.template(config, shelf)
-    if config.komga_source_id and config.komga_source_id ~= "" then
-        for _, m in ipairs((shelf or {}).mangas or {}) do
-            if C.isKomga(m) and C.sourceId(m.source) == config.komga_source_id then return m end
+-- Android Backup.backupSources is authoritative over stale manga rows. The
+-- same extension ID may occur with several historical server addresses.
+function C.registered(shelf)
+    local ids = {}
+    for _, f in ipairs(shelf and shelf.fields or {}) do
+        if f.id == 101 and f.wire == 2 then
+            local src = P.parse(f.value)
+            local id = P.get(src,2,nil,0)
+            if id and P.get(src,1,"",2):lower():find("komga",1,true) then ids[id]=true end
         end
-        return nil
     end
-    local sources = C.sources(shelf or { mangas = {} })
-    local base = H.validateBase(config.komga_url)
-    for _, source in ipairs(sources) do
-        if source.manga.url:match("^(.-)/api/v1/") == base then return source.manga end
+    return ids
+end
+
+function C.template(config, shelf)
+    local manual = config.komga_source_id
+    local selected = manual and manual ~= "" and C.sourceBytes(manual) or nil
+    local base = config.komga_url and config.komga_url:gsub("/+$","")
+    local registered = C.registered(shelf)
+    local best, rank, ambiguous
+    for _, m in ipairs(shelf and shelf.mangas or {}) do
+        if C.isKomga(m) and (not selected or selected == m.source) then
+            local exact = m.url:match("^(.-)/api/v1/") == base
+            local score = (registered[m.source] and 4 or 0) + (exact and 2 or 0)
+            if not rank or score > rank then
+                best, rank, ambiguous = m, score, false
+            elseif score == rank and best.source ~= m.source then
+                ambiguous = true
+            end
+        end
     end
-    if #sources == 1 then return sources[1].manga end
+    if ambiguous then return nil, "ambiguous" end
+    return best
+end
+
+function C.resolve(config, shelf, fallback)
+    local m, err = C.template(config,shelf)
+    if not m and not err and fallback then m,err = C.template(config,fallback) end
+    assert(not err, "检测到多个 Komga 来源，请先在设置中选择手机使用的同步来源")
+    return m or C.defaultTemplate(config)
 end
 
 function C.sourceId(raw)

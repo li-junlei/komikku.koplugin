@@ -119,7 +119,7 @@ function C:prefetch(m, dir, current)
     if self.pid and not require("ffi/util").isSubProcessDone(self.pid) then return end
     self:stopPrefetch()
     local pages = {}
-    for page = current + 1, math.min(current + 2, #m.pages) do
+    for page = current + 1, math.min(current + require("km_image").ahead(), #m.pages) do
         if not self:hasPage(dir, page) then pages[#pages + 1] = page end
     end
     if #pages == 0 then return end

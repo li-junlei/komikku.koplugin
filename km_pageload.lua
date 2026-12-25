@@ -16,13 +16,13 @@ function P.start(owner)
         if owner.page_wait.page == page then return end
         P.stop(owner)
     end
-    if cache:hasPage(dir, page) then return true end
     if owner.blocked_page == page then return end
     if doc.km_bad_page == page then
         owner.blocked_page = page
         UI:show(require("ui/widget/infomessage"):new{ text = "图片无法解码。请从目录重试当前章节，或检查服务器中的原图。" })
         return
     end
+    if cache:hasPage(dir, page) then return true end
     local Progress = require("ui/widget/progressbardialog")
     local dialog = Progress:new{ title = "正在加载第 " .. page .. " 页", subtitle = "连接服务器…（点击可取消）",
         progress_max = 1, refresh_time_seconds = 1 }
@@ -31,8 +31,7 @@ function P.start(owner)
     local poll
     local function redraw()
         if owner.document ~= doc or not doc.is_open then return end
-        doc.km_load_revision = (doc.km_load_revision or 0) + 1
-        doc.mod_time = (doc.km_original_mod_time or doc.mod_time) .. ":load" .. doc.km_load_revision
+        doc:invalidatePage(page)
         if owner.ui:getCurrentPage() == page then
             owner.ui:handleEvent(require("ui/event"):new("RedrawCurrentPage"))
             UI:setDirty(owner.ui.dialog, "full")
@@ -71,7 +70,7 @@ function P.start(owner)
     if doc.km_page_status then doc.km_page_status[page] = nil end
     if not running then
         local pages = {}
-        for number = page, math.min(page + 2, #doc.km_manifest.pages) do
+        for number = page, math.min(page + require("km_image").ahead(), #doc.km_manifest.pages) do
             if not cache:hasPage(dir, number) then pages[#pages + 1] = number end
         end
         local ok, result = pcall(cache.startPages, cache, doc.km_manifest, dir, pages)

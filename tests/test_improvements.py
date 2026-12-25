@@ -291,7 +291,7 @@ def install(Checks):
             assert(App:find(m.key).favorite and next(App.state.shelf_changes))
             local items
             function plugin:menu(_,values) items=values end
-            plugin:status();assert(items[#items].callback)
+            plugin:status();assert(items[1].callback)
         ''')
 
     for name, fn in list(locals().items()):

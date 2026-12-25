@@ -374,6 +374,15 @@ class Checks(unittest.TestCase):
             os.remove=remove
         ''')
 
+    def test_voyage_decode_limits_and_prefetch(self):
+        self.lua.execute(b"""
+            local img = require('km_image')
+            assert(img.scale(4961,7016,1072)==3)
+            assert(img.scale(1000,1400,1072)==8)
+            assert(img.scale(65000,65000,1072)==0)
+            assert(img.ahead(95)==0 and img.ahead(96)==1 and img.ahead(180)==2)
+        """)
+
     def test_native_document_page_lifetime_and_number_mapping(self):
         self.lua.execute(b'''
             local base = {}
@@ -419,6 +428,13 @@ class Checks(unittest.TestCase):
             p:draw({},{});assert(enhanced==1 and doc:getPagePartHash()=='part|degray0')
             p:close()
             assert(closed_page and closed_doc)
+            local key = doc:getFullPageHash(2)
+            doc:invalidatePage(1)
+            assert(doc:getFullPageHash(2)==key)
+            assert(doc:getFullPageHash(1)~=key)
+            App.config.comic_original=true
+            assert(doc:getFullPageHash(2)~=key)
+            App.config.comic_original=false
             local placeholder=false
             package.loaded['ffi/mupdf'].openDocumentFromText=function()
                 placeholder=true
@@ -472,8 +488,11 @@ class Checks(unittest.TestCase):
             plugin:shelf()
             assert(#menus[1].items==5)
             menus[1].items[5].callback()
-            assert(#menus[2].items==4)
-            menus[2].items[2].callback()
+            assert(#menus[2].items==5)
+            function plugin:openChapter(m,c) events.open=c.url end
+            menus[2].items[5].callback()
+            assert(events.open==test_shelf.mangas[1].chapters[1].url)
+            menus[2].items[5].hold_callback()
             assert(#menus[3].items==3)
             function plugin:openChapter(m,c) events.open=c.url end
             menus[3].items[1].callback()
@@ -481,7 +500,7 @@ class Checks(unittest.TestCase):
             plugin:settings()
             assert(#menus[4].items==7)
             local mainitems={};plugin:addToMainMenu(mainitems)
-            assert(mainitems.komikku and #mainitems.komikku.sub_item_table==7)
+            assert(mainitems.komikku and #mainitems.komikku.sub_item_table==8)
             local App=package.loaded.km_app
             function App:record(m,c,page,total,dir) events.saved=page end
             local doc={is_open=true,is_komikku=true,km_manifest={},km_dir='/cache',getPageCount=function() return 20 end}
@@ -511,7 +530,7 @@ class Checks(unittest.TestCase):
             plugin.ui.handleEvent=function(_,event) assert(event=='RedrawCurrentPage') end
             local saved=0;App.saveConfig=function() saved=saved+1 end
             plugin:addToMainMenu(mainitems)
-            local toggle=mainitems.komikku.sub_item_table[9]
+            local toggle=mainitems.komikku.sub_item_table[10]
             assert(toggle.text=='漫画去灰' and not toggle.checked_func())
             toggle.callback();assert(toggle.checked_func() and saved==1 and #refreshes==3)
             toggle.callback();assert(not toggle.checked_func() and saved==2 and #refreshes==4)
@@ -622,7 +641,7 @@ class Checks(unittest.TestCase):
                         assert(tile:getSize().h>0 and tile[1]:getSize().h<=tile:getSize().h)
                     end
                     grid:onPrevPage();assert(page==nil)
-                    grid:onNextPage();assert(page==2)
+                    grid:onSwipe(nil,{direction="west"});assert(page==2)
                     grid.page_number=3;page=nil;grid:onNextPage();assert(page==nil)
                     local before=freed
                     grid:onClose()
@@ -703,6 +722,9 @@ class Checks(unittest.TestCase):
             package.loaded['ui/network/manager']={isConnected=function() return online end}
             package.loaded['ui/trapper']={wrap=function(_,f) f() end,dismissableRunInSubprocess=function(_,f) return true,f() end}
             package.loaded.util={makePath=function() end}
+            ui.scheduleIn=function(_,_,fn) fn() end
+            package.loaded['ffi/util']={runInSubProcess=function(fn) fn();return 101 end,
+                isSubProcessDone=function() return true end}
             local cached,downloads={},{}
             package.loaded['libs/libkoreader-lfs']={attributes=function(path) return cached[path] and 100 end}
             package.loaded['ffi/sha2']={md5=function(s) return s:match('m%d+$') end}

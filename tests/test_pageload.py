@@ -30,7 +30,7 @@ def install(Checks):
             function cache:stopPrefetch() stops=stops+1;self.pid=nil end
             package.loaded.km_app={cache=cache}
             local page,redraws=2,0
-            local doc={is_open=true,km_dir='/cache/a',mod_time='original',km_original_mod_time='original',
+            local doc={invalidatePage=function(self,n) self.invalidated=n end,is_open=true,km_dir='/cache/a',mod_time='original',km_original_mod_time='original',
                 km_manifest={pages={{},{},{},{}}}}
             local owner={document=doc,ui={getCurrentPage=function() return page end,
                 handleEvent=function(_,event) assert(event=='RedrawCurrentPage');redraws=redraws+1 end}}
@@ -46,7 +46,7 @@ def install(Checks):
             P.start(owner);assert(starts==1 and dialog.subtitle:find('未提供总大小'))
             tick=nil;for fn in pairs(scheduled) do tick=fn end
             files[2]=true;tick()
-            assert(not owner.page_wait and stops==1 and redraws==2 and doc.mod_time~='original')
+            assert(not owner.page_wait and stops==1 and redraws==2 and doc.mod_time=='original' and doc.invalidated==owner.ui:getCurrentPage())
             assert(#messages==0)
             assert(P.start(owner)==true)
         '''.encode())
@@ -74,7 +74,7 @@ def install(Checks):
             function cache:startPages() self.pid=77;return true end
             function cache:stopPrefetch() self.pid=nil end
             package.loaded.km_app={cache=cache}
-            local doc={is_open=true,mod_time='original',km_dir='/cache/a',km_manifest={pages={{}}}}
+            local doc={invalidatePage=function() end,is_open=true,mod_time='original',km_dir='/cache/a',km_manifest={pages={{}}}}
             local owner={document=doc,ui={getCurrentPage=function() return 1 end,handleEvent=function() end}}
             local P=require('km_pageload')
             P.start(owner);assert(owner.page_wait and scheduled)

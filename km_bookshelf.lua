@@ -33,8 +33,9 @@ function B.exchange(transport, url, local_shelf, pending, changes, config, save_
     assert(code == 200 or code == 404, "读取 WebDAV 失败（HTTP " .. tostring(code) .. "）；设备书架已保留")
     if code == 404 then bytes = "" end
     local remote = S.decode(bytes, true)
-    local template = C.template(config, remote) or C.template(config, local_shelf) or C.defaultTemplate(config)
+    local template = C.resolve(config, remote, local_shelf)
     local local_template = C.template(config, local_shelf)
+    local registered = C.registered(remote)
     local by_key, categories, max_order = {}, {}, -1
     for _, m in ipairs(remote.mangas) do by_key[m.key] = m end
     for _, c in ipairs(remote.categories) do categories[c.name] = c.order; max_order = math.max(max_order, c.order) end
@@ -49,11 +50,28 @@ function B.exchange(transport, url, local_shelf, pending, changes, config, save_
     end
     local links, translated, original_keys, acknowledged = {}, {}, {}, {}
     for _, old in ipairs(local_shelf.mangas) do
+        local original = by_key[old.key]
+        local same_base = old.url:match("^(.-)/api/v1/") == template.url:match("^(.-)/api/v1/")
+        -- A retired identity can still be referenced by a downloaded manifest.
+        local redirect = C.isKomga(old) and registered[template.source] and not registered[old.source]
+            and original and not original.favorite and same_base
+            and old.source ~= template.source and not changes[old.key]
+            and #old.chapters > 0 and P.int(old.chapters[1].fields,7)==0
+            and by_key[bind(old, template).key]
+        if redirect and redirect.favorite then
+            local link = {manga=redirect.key,chapters={},addresses={}}
+            links[old.key] = link
+            local lookup = {}
+            for _,c in ipairs(redirect.chapters) do lookup[c.url]=c.key end
+            for _,c in ipairs(old.chapters) do link.chapters[c.key]=lookup[c.url] end
+        end
         local eligible = not local_template or old.source == local_template.source
             or (changes[old.key] and old.url:match("^(.-)/api/v1/") == config.komga_url)
         assert(not changes[old.key] or eligible, "有其他 Komga 来源的收藏待同步，请先选择对应的同步来源；设备书架已保留")
-        if C.isKomga(old) and eligible then
-            local candidate = bind(old, template)
+        if C.isKomga(old) and eligible and not links[old.key] then
+            -- Preserve Android records on historical hosts sharing this source.
+            local candidate = original and old.source == template.source and old or bind(old, template)
+
             local existing = by_key[candidate.key]
             local fields = existing and existing.fields or candidate.fields
             local dirty = changes[old.key]

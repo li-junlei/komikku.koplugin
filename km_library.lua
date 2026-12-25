@@ -228,7 +228,9 @@ function L.chapterSettings(state)
 end
 
 function L.select(state, item)
-    state.template = C.template(App.config, App:reloadShelf()) or C.defaultTemplate(App.config)
+    local ok, template = pcall(C.resolve, App.config, App:reloadShelf())
+    if not ok then message(tostring(template)); return end
+    state.template = template
     request(state.worker, function() return C.prepare(App.config, state.template, item) end, function(manga)
         if App.syncing then message("正在同步，请完成后再次打开漫画。");return end
         App:remember(manga)

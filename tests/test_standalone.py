@@ -32,6 +32,88 @@ def install(Checks):
             function worker(f) return f() end
         ''')
 
+    def test_registered_source_beats_stale_first_row_and_historical_host(self):
+        setup(self)
+        self.lua.execute(b'''
+            local good=C.defaultTemplate(config)
+            local stale={source=C.sourceBytes('123'),url=good.url}
+            local historical=candidate('ARCHIVE',{source=good.source,url='https://old/api/v1/series/'})
+            local wrong=candidate('WRONG',stale)
+            local current=candidate('CURRENT')
+            local rows={{id=101,wire=2,value=P.encode({
+                {id=1,wire=2,value='Komga'},{id=2,wire=0,value=good.source}})}}
+            for _,m in ipairs({historical,wrong,current}) do rows[#rows+1]=m.field end
+            local remote=P.encode(rows)
+            local phone=S.decode(remote)
+            assert(C.resolve(config,phone).url==current.url)
+            assert(not pcall(C.resolve,config,{mangas={wrong,current}}))
+            config.komga_source_id='123'
+            assert(C.resolve(config,phone).source==stale.source)
+            config.komga_source_id=nil
+            App:writeShelf(remote);App:reloadShelf()
+            local new=candidate('NEW',C.resolve(config,App.shelf))
+            App:remember(new);App:addToShelf(new,-1)
+            config.webdav_url='https://dav'
+            local puts=0
+            require('km_http').request=function(_,_,method,_,body)
+                if method=='GET' then return remote,200,{etag='"v"'} end
+                puts=puts+1;remote=body;return '',204,{}
+            end
+            App:sync(worker)
+            local result=S.decode(remote)
+            assert(#result.mangas==4 and result.mangas[4].source==good.source)
+            assert(result.mangas[4].url=='https://server/api/v1/series/NEW')
+            assert(result.mangas[1].url==historical.url)
+            App:sync(worker);assert(puts==1)
+        ''')
+
+    def test_retired_source_redirect_does_not_replace_phone_chapter_progress(self):
+        setup(self)
+        self.lua.execute(b'''
+            local good=C.defaultTemplate(config)
+            local wrong=candidate('ONE',{source=C.sourceBytes('123'),url=good.url})
+            local phone=candidate('ONE')
+            local fields=P.setint(phone.fields,100,1)
+            for i,f in ipairs(fields) do
+                if f.id==16 then
+                    local ch=P.set(P.parse(f.value),2,2,'Android chapter')
+                    fields[i]={id=16,wire=2,value=P.encode(P.setint(P.setint(ch,6,7),12,4))}
+                end
+            end
+            local remote=P.encode({wrong.field,{id=1,wire=2,value=P.encode(fields)},
+                {id=101,wire=2,value=P.encode({{id=1,wire=2,value='Komga'},
+                    {id=2,wire=0,value=good.source}})}})
+            App:remember(wrong)
+            App:writeShelf(P.encode({{id=1,wire=2,value=P.encode(P.setint(wrong.fields,100,1))},S.decode(remote).fields[3]}))
+            config.webdav_url='https://dav'
+            require('km_http').request=function(_,_,method)
+                assert(method=='GET');return remote,200,{etag='"v"'}
+            end
+            App:sync(worker)
+            local m,c=App:find(wrong.key,wrong.chapters[1].key)
+            assert(m.key==phone.key and c.page==7 and c.version==4)
+            App:sync(worker)
+            assert(App:find(wrong.key).key==phone.key)
+        ''')
+
+    def test_shelf_cache_same_length_replacement_and_recovery(self):
+        setup(self)
+        self.lua.execute(b'''
+            local a,b=candidate('ONE'),candidate('TWO')
+            local path='/data/komikku/shelf.proto'
+            files[path]=P.encode({a.field})
+            local shelf=App:reloadShelf()
+            assert(shelf==App:reloadShelf() and App:find(a.key))
+            local before=#files[path]
+            files[path]=P.encode({b.field})
+            assert(#files[path]==before)
+            assert(App:reloadShelf()~=shelf and App:find(b.key) and not App:find(a.key))
+            files[path]='bad'
+            App:reloadShelf();assert(App.shelf_error)
+            files[path]=P.encode({a.field})
+            App:reloadShelf();assert(not App.shelf_error and App:find(a.key))
+        ''')
+
     def test_standalone_restart_categories_progress_and_remove_without_webdav(self):
         setup(self)
         self.lua.execute(b'''
@@ -342,7 +424,7 @@ def install(Checks):
             menu=nil;action.callback();assert(menu==nil)
             plugin.document={is_komikku=false}
             items={};plugin:addToMainMenu(items)
-            assert(#items.komikku.sub_item_table==7)
+            assert(#items.komikku.sub_item_table==8)
         '''.encode())
 
     Checks.setup_standalone = setup

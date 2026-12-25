@@ -19,18 +19,13 @@ function A:init()
     self.state.cache_addresses = self.state.cache_addresses or {}
     self.cache.address_aliases = self.state.cache_addresses
     require("km_history").install(self.cache.root)
-    local bytes = F.read(self.root .. "/shelf.proto")
-    if bytes then
-        local ok, shelf = pcall(Sync.decode, bytes, true)
-        if ok then self.shelf = shelf end
-    end
+    self:reloadShelf()
     local catalog = F.read(self.root .. "/catalog.proto")
     if catalog then
         local ok, value = pcall(Sync.decode, catalog)
         if ok then self.catalog = value end
     end
     self:replayProgress()
-    self:reloadShelf()
     if not self.state.last_sync then
         for _, c in ipairs(self.shelf.categories) do self.state.category_changes[c.name] = true end
     end
@@ -185,9 +180,13 @@ end
 
 function A:reloadShelf()
     local bytes = F.read(self.root .. "/shelf.proto")
+    -- Compare contents, not FAT timestamps: two writes may share size and time.
+    if bytes and bytes == self.shelf_bytes and self.shelf and not self.shelf_error then
+        return self.shelf
+    end
     local ok, shelf = pcall(Sync.decode, bytes or "", true)
     if not bytes and F.read(self.root .. "/shelf.proto.bak") then ok = false end
-    if ok then self.shelf = shelf; self.shelf_error = nil
+    if ok then self.shelf = shelf; self.shelf_error = nil; self.shelf_bytes = bytes
     else
         self.shelf_error = "书架文件损坏；原文件已保留，请在设置中恢复书架"
         local backup = F.read(self.root .. "/shelf.proto.bak")
@@ -257,14 +256,25 @@ function A:find(mkey, ckey)
         mkey, ckey = link.manga, ckey and (link.chapters[ckey] or ckey)
     end
     local origin = (self.config and self.config.komga_url or "") .. "\0" .. (self.config and self.config.komga_user or "")
-    for _, list in ipairs({ self.shelf or {}, self.state.catalog_origin == origin and self.catalog or {} }) do
-        for _, m in ipairs(list.mangas or {}) do
-            if m.key == mkey then
-                if not ckey then return m end
-                for _, c in ipairs(m.chapters) do if c.key == ckey then return m, c end end
+    local function lookup(list)
+        if not list then return end
+        if not list.by_key then
+            list.by_key = {}
+            for _, m in ipairs(list.mangas or {}) do
+                if not list.by_key[m.key] then list.by_key[m.key] = m end
             end
         end
+        local m = list.by_key[mkey]
+        if not m or not ckey then return m end
+        if not m.by_chapter then
+            m.by_chapter = {}
+            for _,c in ipairs(m.chapters) do m.by_chapter[c.key] = c end
+        end
+        if m.by_chapter[ckey] then return m,m.by_chapter[ckey] end
     end
+    local m,c = lookup(self.shelf)
+    if m then return m,c end
+    if self.state.catalog_origin == origin then return lookup(self.catalog) end
 end
 
 function A:remember(manga)
@@ -287,16 +297,16 @@ function A:remember(manga)
         local fields = manga.fields
         for _, id in ipairs({100,109,13,106,107}) do fields = P.setint(fields, id, P.int(existing.fields,id)) end
         for _, f in ipairs(existing.fields) do if f.id == 17 then fields[#fields+1] = f end end
+        local by_url = {}
+        for _,c in ipairs(existing.chapters) do by_url[c.url] = c end
         -- Keep synced chapter names and versions when refreshing the Komga chapter list.
         for i, f in ipairs(fields) do
             if f.id == 16 then
                 local url = P.get(P.parse(f.value),1,nil,2)
-                for _, c in ipairs(existing.chapters) do
-                    if c.url == url then
-                        local fresh = P.parse(f.value)
-                        fields[i] = {id=16,wire=2,value=P.encode(P.setint(c.fields,10,P.int(fresh,10)))}
-                        break
-                    end
+                local c = by_url[url]
+                if c then
+                    local fresh = P.parse(f.value)
+                    fields[i] = {id=16,wire=2,value=P.encode(P.setint(c.fields,10,P.int(fresh,10)))}
                 end
             end
         end

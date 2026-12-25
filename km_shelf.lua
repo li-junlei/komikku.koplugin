@@ -23,32 +23,49 @@ end
 
 function Tile:init()
     self.dimen = Geom:new{ w = self.width, h = self.height }
-    local pad = Device.screen:scaleBySize(6)
+    local pad = Device.screen:scaleBySize(8)
     local w, h = self.width - 2 * pad - 2, self.height - 2 * pad - 2
-    local title_h = Device.screen:scaleBySize(36)
-    local status = TextWidget:new{ text = self.entry.status, face = Font:getFace("smallinfofont"), max_width = w }
-    local image_h = math.max(16, h - title_h - status:getSize().h)
+    local bb = require("ffi/blitbuffer")
+    local gap = Device.screen:scaleBySize(10)
+    local image_w = math.min(math.floor(w*0.42),math.floor(h*0.71))
+    local image_h = math.min(h,math.floor(image_w*1.45))
+    local text_w = w - image_w - gap
     local cover
     if self.entry.file then
         cover = require("ui/widget/imagewidget"):new{
-            file = self.entry.file, width = w, height = image_h, scale_factor = 0, file_do_cache = false,
+            file=self.entry.file,width=image_w,height=image_h,scale_factor=0,file_do_cache=false,
         }
-        if not pcall(cover.getSize, cover) then cover:free(); os.remove(self.entry.file); cover = nil end
+        if not pcall(cover.getSize,cover) then cover:free();os.remove(self.entry.file);cover=nil end
     end
-    cover = cover or CenterContainer:new{
-        dimen = Geom:new{ w = w, h = image_h },
-        TextWidget:new{ text = "暂无封面", face = Font:getFace("smallinfofont") },
-    }
-    self[1] = FrameContainer:new{
-        padding = pad, bordersize = 1,
-        CenterContainer:new{ dimen = Geom:new{ w = w, h = h },
-            VerticalGroup:new{ align = "center", cover,
-                TextBoxWidget:new{
-                    text = self.entry.manga.title, face = Font:getFace("smallinfofont"),
-                    width = w, height = title_h, alignment = "center", height_overflow_show_ellipsis = true,
-                }, status,
+    local face = Font:getFace("smallinfofont",16)
+    if not cover then
+        cover = FrameContainer:new{padding=0,bordersize=0,background=bb.COLOR_GRAY_E,
+            CenterContainer:new{dimen=Geom:new{w=image_w,h=image_h},
+                TextWidget:new{text=self.entry.loading and "加载中…" or "无封面",face=face,max_width=image_w},
             },
-        },
+        }
+    end
+    local status = TextWidget:new{text=self.entry.status,face=face,max_width=text_w,fgcolor=bb.COLOR_GRAY_4}
+    local title_h = math.min(Device.screen:scaleBySize(82), h-status:getSize().h-gap)
+    local details = VerticalGroup:new{align="left",
+        TextBoxWidget:new{text=self.entry.manga.title,face=Font:getFace("smallinfofontbold",20),
+            width=text_w,height=title_h,alignment="left",height_overflow_show_ellipsis=true},
+        status,
+    }
+    if self.entry.fraction then
+        local bar = require("ui/widget/container/widgetcontainer"):new{dimen=Geom:new{w=text_w,h=gap}}
+        function bar:paintTo(canvas,x,y)
+            local thickness = math.max(2,math.floor(gap/4))
+            canvas:paintRect(x,y+gap-thickness,text_w,thickness,bb.COLOR_GRAY_D)
+            local filled = math.floor(text_w*self.fraction)
+            if filled>0 then canvas:paintRect(x,y+gap-thickness,filled,thickness,bb.COLOR_BLACK) end
+        end
+        bar.fraction=self.entry.fraction
+        details[#details+1]=bar
+    end
+    self[1] = CenterContainer:new{dimen=self.dimen:copy(),
+        HorizontalGroup:new{align="center",cover,
+            require("ui/widget/container/widgetcontainer"):new{dimen=Geom:new{w=gap,h=1}},details},
     }
     self.ges_events.Select = { require("ui/gesturerange"):new{ ges = "tap", range = self.dimen } }
 end
@@ -67,8 +84,8 @@ function Grid:init()
     local header = ButtonTable:new{ width = width, buttons = { self.header_buttons or {
         { text = "列表", callback = self.on_list },
         { text = "分类", callback = self.on_categories },
-        { text = "筛选", callback = self.on_search },
-        { text = "继续阅读", callback = self.on_resume },
+        { text = "搜索筛选", callback = self.on_search },
+        { text = "续读", callback = self.on_resume },
         { text = "关闭", callback = function() self:onClose() end },
     } } }
     local footer = ButtonTable:new{ width = width, buttons = { {
@@ -94,11 +111,19 @@ function Grid:init()
         background = require("ffi/blitbuffer").COLOR_WHITE, padding = 0, bordersize = 0,
         CenterContainer:new{ dimen = self.dimen:copy(), layout },
     }
+    self.ges_events.Swipe = {require("ui/gesturerange"):new{ges="swipe",range=self.dimen}}
     if Device:hasKeys() then
         self.key_events.NextPage = { { Device.input.group.PgFwd } }
         self.key_events.PrevPage = { { Device.input.group.PgBack } }
         self.key_events.Close = { { Device.input.group.Back } }
     end
+end
+
+function Grid:onSwipe(_, gesture)
+    if gesture.direction == "west" then return self:onNextPage() end
+    if gesture.direction == "east" then return self:onPrevPage() end
+    if gesture.direction == "south" then return self:onClose() end
+    return true
 end
 
 function Grid:onNextPage()
