@@ -395,7 +395,7 @@ class Checks(unittest.TestCase):
             package.loaded['document/pdfdocument'] = base
             package.loaded['document/document'] = base
             package.loaded['document/koptinterface'] = {setDefaultConfigurable=function() end}
-            local App={config={comic_degray=true}, cache={directory=function() return '/cache/book' end,
+            local App={config={comic_quality=false}, cache={directory=function() return '/cache/book' end,
                 ensure=function() error('rendering must never download') end,
                 hasPage=function(_,dir,n) return n==2 end,
                 pagePath=function(_,dir,n) assert(n==2);return '/cache/book/00002.png' end} }
@@ -405,8 +405,6 @@ class Checks(unittest.TestCase):
             package.loaded.json={decode=function() return {address='book',pages={{},{}}} end}
             package.loaded.socket={gettime=function() return 123.123 end}
             package.loaded.device={screen={night_mode=false}}
-            local enhanced=0
-            package.loaded.km_degray={apply=function(bb) assert(bb.value==128);enhanced=enhanced+1 end}
             local closed_page, closed_doc = false,false
             package.loaded['ffi/mupdf']={openDocument=function(path)
                 assert(path=='/cache/book/00002.png')
@@ -420,12 +418,26 @@ class Checks(unittest.TestCase):
             assert(doc.info.number_of_pages==2 and doc.is_komikku)
             local p=doc._document:openPage(2)
             assert(p:getSize()==758 and not closed_doc)
-            p:draw({},{});assert(enhanced==1)
-            assert(doc:getFullPageHash()=='full|degray1' and doc:getPagePartHash()=='part|degray1')
-            package.loaded.device.screen.night_mode=true
-            p:draw({},{});assert(enhanced==1 and doc:getFullPageHash()=='full|degray0')
-            package.loaded.device.screen.night_mode=false;App.config.comic_degray=false
-            p:draw({},{});assert(enhanced==1 and doc:getPagePartHash()=='part|degray0')
+            local bb={}
+            p:draw({},bb);assert(bb.value==128)
+            assert(doc:getFullPageHash()=='full' and doc:getPagePartHash()=='part')
+            package.loaded.km_quality={canFinish=true}
+            App.config.comic_quality=true
+            doc.sw_dithering=true
+            base.drawPage=function(self) assert(self.sw_dithering==false) end
+            doc:drawPage()
+            assert(doc.sw_dithering)
+            local key=doc:getFullPageHash()
+            App.config.comic_sharp=0
+            assert(doc:getFullPageHash()~=key)
+            key=doc:getFullPageHash()
+            App.config.comic_dither="bayer"
+            assert(doc:getFullPageHash()~=key)
+            doc.sw_dithering=false
+            base.drawPage=function(self) assert(self.sw_dithering==true);error("draw failed") end
+            local ok,err=pcall(doc.drawPage,doc)
+            assert(not ok and tostring(err):find("draw failed") and not doc.sw_dithering)
+            App.config.comic_quality=false
             p:close()
             assert(closed_page and closed_doc)
             local key = doc:getFullPageHash(2)
@@ -498,9 +510,9 @@ class Checks(unittest.TestCase):
             menus[3].items[1].callback()
             assert(events.open==test_shelf.mangas[1].chapters[1].url)
             plugin:settings()
-            assert(#menus[4].items==7)
+            assert(#menus[4].items==5)
             local mainitems={};plugin:addToMainMenu(mainitems)
-            assert(mainitems.komikku and #mainitems.komikku.sub_item_table==8)
+            assert(mainitems.komikku and #mainitems.komikku.sub_item_table==6)
             local App=package.loaded.km_app
             function App:record(m,c,page,total,dir) events.saved=page end
             local doc={is_open=true,is_komikku=true,km_manifest={},km_dir='/cache',getPageCount=function() return 20 end}
@@ -530,16 +542,24 @@ class Checks(unittest.TestCase):
             plugin.ui.handleEvent=function(_,event) assert(event=='RedrawCurrentPage') end
             local saved=0;App.saveConfig=function() saved=saved+1 end
             plugin:addToMainMenu(mainitems)
-            local toggle=mainitems.komikku.sub_item_table[10]
-            assert(toggle.text=='漫画去灰' and not toggle.checked_func())
-            toggle.callback();assert(toggle.checked_func() and saved==1 and #refreshes==3)
-            toggle.callback();assert(not toggle.checked_func() and saved==2 and #refreshes==4)
+            assert(#mainitems.komikku.sub_item_table==7)
+            package.loaded.km_quality={canFinish=true,accelerated=true}
+            mainitems.komikku.sub_item_table[2].callback()
+            local reading=menus[#menus].items
+            reading[1].callback()
+            local quality=menus[#menus].items
+            assert(#quality==6 and quality[2].select_enabled)
+            quality[1].callback();assert(not App.config.comic_quality and saved==1 and #refreshes==3)
+            reading[1].callback()
+            quality=menus[#menus].items
+            assert(not quality[2].select_enabled)
+            quality[1].callback();assert(App.config.comic_quality and saved==2 and #refreshes==4)
             App.state.last={manga='last'}
             App.find=function(_,key) assert(key=='last');return test_shelf.mangas[1] end
             assert(plugin:resumeText()=='继续阅读 — '..test_shelf.mangas[1].title)
             plugin:syncSettings()
             local syncmenu=menus[#menus].items
-            assert(#syncmenu==3 and syncmenu[1].text=='WebDAV 同步设置' and syncmenu[3].text=='立即同步')
+            assert(#syncmenu==3 and syncmenu[1].text=='WebDAV 连接' and syncmenu[3].text=='手机图源匹配')
             syncmenu[2].callback();assert(App.config.auto_sync and saved==3)
             plugin.manga={title='Comic',chapters={
                 {key='a',name='A',order=2,url='a'},{key='b',name='B',order=1,url='b'}}}
@@ -829,27 +849,62 @@ class Checks(unittest.TestCase):
         '''.encode())
 
 
-    def test_degray_curve_stride_and_unsupported_buffer(self):
+    def test_reading_settings_legacy_depth_and_redraw(self):
+        self.lua.execute('''
+            local c={comic_original=true,comic_gamma=1.12,comic_dither="system",comic_sharp=0}
+            local saved, redraw, hints=0,0,0
+            package.loaded.km_app={config=c, saveConfig=function() saved=saved+1 end}
+            package.loaded.km_quality={canFinish=true,accelerated=true}
+            package.loaded["ui/uimanager"]={setDirty=function() redraw=redraw+1 end}
+            package.loaded["ui/event"]={new=function(_,name) return name end}
+            local r=require("km_reading")
+            local owner={menu=function(self,title,rows) self.rows=rows end}
+            r.performance(owner)
+            assert(owner.rows[1].mandatory=="两页" and owner.rows[2].mandatory=="原图（高内存）")
+            owner.rows[1].callback();owner.rows[2].callback()
+            assert(c.comic_ahead and not c.comic_ahead_two and redraw==0)
+            owner.document={is_komikku=true,is_open=true}
+            owner.ui={hinting={onHintPage=function() hints=hints+1 end},
+                handleEvent=function(_,e) assert(e=="RedrawCurrentPage") end}
+            r.performance(owner);assert(owner.rows[1].mandatory=="一页")
+            owner.rows[1].callback();owner.rows[1].callback()
+            assert(not c.comic_ahead and hints==0 and redraw==0)
+            r.performance(owner);assert(owner.rows[1].mandatory=="关闭")
+            owner.rows[1].callback();owner.rows[3].callback()
+            assert(c.comic_ahead and c.comic_ahead_two and hints==1 and redraw==0)
+            r.quality(owner)
+            assert(owner.rows[3].mandatory=="1.12" and owner.rows[4].mandatory=="关闭")
+            assert(c.comic_dither=="system" and owner.rows[5].mandatory:find("跟随系统"))
+            owner.rows[6].callback()
+            assert(c.comic_dither=="fs" and c.comic_sharp==2 and c.comic_gamma==1)
+            assert(c.comic_original and c.comic_ahead_two and saved==4 and redraw==1)
+        '''.encode())
+
+    def test_voyage_tones_crop_and_fallback(self):
         self.lua.execute(b'''
-            local ffi=require('ffi')
-            package.loaded['ffi/blitbuffer']={TYPE_BB8=1}
-            local M=require('km_degray')
-            local data=ffi.new('uint8_t[516]')
-            for row=0,1 do
-                for i=0,255 do data[row*258+i]=i end
-                data[row*258+256]=77;data[row*258+257]=88
-            end
-            local bb={data=data,w=256,h=2,stride=258,getType=function() return 1 end}
-            M.apply(bb)
-            for row=0,1 do
-                assert(data[row*258+18]==0 and data[row*258+238]==255)
-                assert(data[row*258+128]<128)
-                for i=1,255 do assert(data[row*258+i]>=data[row*258+i-1]) end
-                assert(data[row*258+256]==77 and data[row*258+257]==88)
-            end
-            local before=ffi.string(data,516)
-            bb.getType=function() return 2 end;M.apply(bb)
-            assert(before==ffi.string(data,516))
+            local ffi=require("ffi")
+            package.loaded["ffi/blitbuffer"]={TYPE_BB8=1}
+            package.loaded["ffi/drawcontext"]={}
+            local Q=require("km_quality")
+            local data=ffi.new("uint8_t[10200]")
+            local bb={data=data,w=100,h=100,stride=102,getType=function() return 1 end}
+            ffi.fill(data,10200,245)
+            local lut,x,y,w,h=Q.analyze(bb,true,1)
+            assert(x==0 and y==0 and w==100 and h==100 and lut[245]==245)
+            for r=10,89 do ffi.fill(data+r*102+10,80,25) end
+            data[0]=0
+            lut,x,y,w,h=Q.analyze(bb,false,1)
+            assert(x==0 and y==0 and w==100 and h==100 and lut[25]==0 and lut[245]==255)
+            data[0]=245
+            lut,x,y,w,h=Q.analyze(bb,true,1)
+            assert(x==8 and y==8 and w==84 and h==84)
+            for i=1,255 do assert(lut[i]>=lut[i-1]) end
+            assert(Q.analyze(bb,true,1.25)[128]<lut[128])
+            Q.adjust(bb,{})
+            assert(data[0]==255 and data[1020+10]==0 and data[100]==245)
+            assert(not Q.draw(nil,{},bb,0,0,nil,{}))
+            ffi.fill(data,10200,55)
+            assert(Q.analyze(bb,true,1)[55]==55)
         ''')
 
     def test_reader_toc_actions_and_return_closes_document(self):

@@ -180,6 +180,7 @@ def install(Checks):
                         function conn:close() close_db(key) end
                         return conn
                     end}
+                    assert(require('km_statistics').count('/cache')==1)
                     local ok,count,backup=pcall(require('km_statistics').clean,'/cache',folder)
                     assert(ok~=should_fail)
                     if ok then assert(count==1 and backup) end

@@ -202,12 +202,11 @@ function L.filters(state)
     for _, role in ipairs(sorted) do
         items[#items + 1] = { text = "作者 · " .. role, callback = function() selectMany(state, role, "author", roles[role]) end }
     end
-    items[#items + 1] = { text = "章节命名", callback = function() L.chapterSettings(state) end }
     if state.filter_menu then UIManager:close(state.filter_menu) end
     state.filter_menu = state.owner:menu("Komga 筛选（与手机扩展相同规则）", items)
 end
 
-function L.chapterSettings(state)
+function L.chapterSettings()
     local dialog
     dialog = require("ui/widget/multiinputdialog"):new{
         title = "章节命名（同步时与手机保持一致）",

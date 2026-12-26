@@ -100,7 +100,9 @@ def install(Checks, backup, chapter, field):
             owner.items[1].callback()
             assert(App.config.library_view=='covers' and owner.context.page==9)
             owner.context.buttons[3].callback()
-            assert(owner.title:find('Komga') and #owner.items>=16)
+            assert(owner.title:find('Komga') and #owner.items>=15)
+            for _,item in ipairs(owner.items) do assert(item.text~='章节命名') end
+            assert(type(L.chapterSettings)=='function')
             local function click(text)
                 for _,item in ipairs(owner.items) do if item.text==text then item.callback();return end end
                 error('missing item '..text)

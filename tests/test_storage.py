@@ -49,7 +49,8 @@ def install(Checks):
             local pinned={dir='/cache/b',bytes=2048,done=2,offline=true,
                 manifest={title='Offline',pages={{},{}}}}
             local entries={online,pinned};local deleted={}
-            local App={config={},cache={}}
+            local App={config={},cache={},root="/cache"}
+            package.loaded["libs/libkoreader-lfs"]={attributes=function()return nil end}
             function App.cache:entries() return entries end
             function App.cache:runBatched(task,after) after(pcall(task,function() end)) end
             package.loaded.km_files={read=function() return nil end}
@@ -70,7 +71,7 @@ def install(Checks):
             package.loaded['apps/reader/readerui']={instance={document=doc}}
             local owner={menu=function(self,title,items) self.items=items;self.title=title end}
             local S=require('km_storage')
-            S.show(owner);assert(#owner.items==5 and owner.items[1].text=='手动离线下载')
+            S.show(owner);assert(#owner.items==6 and owner.items[1].text=='离线下载' and owner.items[3].mandatory=='0.0 MiB')
             owner.items[2].callback();assert(#owner.items==1 and owner.items[1].mandatory:find('1 / 2'))
             owner.items[1].callback();owner.items[3].callback()
             assert(dialog.text and not dialog.ok_callback and #deleted==0)

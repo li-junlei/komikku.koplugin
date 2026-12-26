@@ -48,68 +48,96 @@ function Plugin:init()
 end
 
 function Plugin:addToMainMenu(items)
-    items.komikku = {
-        text = "Komikku 漫画",
-        sub_item_table = {
-            { text = "我的书架", callback = function() self:openShelf() end },
-            { text = "在线书库 · 找漫画", callback = function() require("km_library").open(self, worker) end },
-            { text_func = function() return self:resumeText() end, callback = function() self:resume() end },
-            { text = "离线下载与缓存", callback = function() require("km_storage").show(self) end },
-            { text = "设置", callback = function() self:settings() end },
-            { text = "插件更新", callback = function() self:updateMenu() end },
-            { text = "同步与进度", callback = function() self:status() end },
-        },
-    }
-    table.insert(items.komikku.sub_item_table, {
-        text = "原图阅读（高内存占用）",
-        checked_func = function() return App.config.comic_original == true end,
-        callback = function()
-            App.config.comic_original = not App.config.comic_original
-            App:saveConfig()
-            local doc = self.document
-            if doc and doc.is_komikku and doc.is_open then
-                doc.km_sizes = nil
-                doc:invalidatePage(self.ui:getCurrentPage())
-                self.ui:handleEvent(require("ui/event"):new("RedrawCurrentPage"))
-                UIManager:setDirty(self.ui.dialog, "full")
-            end
-        end,
-    })
+    local list = {}
+    local function add(text, callback)
+        list[#list+1] = { text=text, callback=callback }
+    end
     if self.document and self.document.is_komikku then
-        local document = self.document
-        local function current()
-            if self.document == document and document.is_open then
-                return App:find(document.km_manifest.manga_key)
-            end
+        add("当前漫画", function() self:currentComic() end)
+        add("阅读设置", function() require("km_reading").show(self) end)
+    else
+        list[1] = { text_func=function() return self:resumeText() end, callback=function() self:resume() end }
+    end
+    add("我的书架", function() self:openShelf() end)
+    add("在线书库", function() require("km_library").open(self, worker) end)
+    add("下载与缓存", function() require("km_storage").show(self) end)
+    add("同步与进度", function() self:status() end)
+    add("设置", function() self:settings() end)
+    items.komikku = { text="Komikku 漫画", sub_item_table=list }
+end
+
+function Plugin:currentComic()
+    local doc = self.document
+    if not doc or not doc.is_open or not doc.is_komikku then return end
+    local manifest = doc.km_manifest
+    local m,c = App:find(manifest.manga_key, manifest.chapter_key)
+    if not m or not c then message("找不到当前章节，请重新打开漫画。"); return end
+    self.manga,self.chapter = m,c
+    local list,index = self:orderedChapters(m)
+    for i,item in ipairs(list) do if item.key==c.key then index=i; break end end
+    local offline = manifest.pages and App.cache:isOffline(doc.km_dir,#manifest.pages)
+    self:menu("当前漫画", {
+        {text="章节目录", callback=function() self:chapters(m) end},
+        {text="上一章", select_enabled=(index or 1)>1, callback=function() self:nextChapter(-1) end},
+        {text="下一章", select_enabled=index~=nil and index<#list, callback=function() self:nextChapter(1) end},
+        {text=offline and "当前章节已下载" or "下载当前章节", select_enabled=not offline,
+            callback=function() if not offline then self:download(m,c) end end},
+        {text=m.favorite and "管理收藏" or "加入书架", callback=function()
+            if self.document~=doc or not doc.is_open then return end
+            local current=App:find(manifest.manga_key)
+            if current then require("km_library").manage(self,current,worker) end
+        end},
+        {text="刷新章节列表", callback=function() require("km_library").refresh(self,m,worker) end},
+    })
+end
+
+-- Only Komikku's list menus use this layout. The reader's top menu is untouched.
+local function layoutMenuRows(menu)
+    local Font = require("ui/font")
+    local Size = require("ui/size")
+    local Text = require("ui/widget/textwidget")
+    local screen = require("device").screen
+    local face = Font:getFace("smallinfofont", menu.font_size)
+    local info = Font:getFace("infont", menu.items_mandatory_font_size)
+    local sample = require("ui/widget/textboxwidget"):new{ text="A", face=face }
+    local line = sample:getSize().h
+    sample:free(true)
+    -- Match the measured 91 px row pitch of the Voyage entry menu.
+    local minimum = Size.item.height_large + 1
+    local width = menu.inner_dimen.w - 2 * Size.padding.fullscreen
+    local page, used = {}, 0
+    menu.page_items = {page}
+    for i,item in ipairs(menu.item_table) do
+        local available = width
+        if item.mandatory then
+            -- Measure Chinese values in pixels, not UTF-8 bytes.
+            local value = Text:new{ text=tostring(item.mandatory), face=info, bold=item.bold }
+            available = available - value:getWidth() - Size.span.horizontal_default
+            value:free()
         end
-        table.insert(items.komikku.sub_item_table, 1, {
-            text_func = function()
-                local manga = current()
-                return manga and manga.favorite and "管理当前漫画的书架收藏" or "将当前漫画加入书架"
-            end,
-            enabled_func = function() return current() ~= nil end,
-            callback = function()
-                local manga = current()
-                if manga then require("km_library").manage(self, manga, worker) end
-            end,
-        })
-        table.insert(items.komikku.sub_item_table, {
-            text = "漫画去灰", checked_func = function() return App.config.comic_degray == true end,
-            callback = function()
-                App.config.comic_degray = not App.config.comic_degray
-                App:saveConfig()
-                self.ui:handleEvent(require("ui/event"):new("RedrawCurrentPage"))
-                UIManager:setDirty(self.ui.dialog, "full")
-            end,
-        })
+        local label = Text:new{ text=item.text, face=face, bold=item.bold }
+        local lines = label:getWidth() * 1.08 > available and 2 or 1
+        label:free()
+        item.height = math.min(menu.available_height, minimum + (lines - 1) * line)
+        if used > 0 and used + item.height > menu.available_height then
+            page, used = {}, 0
+            menu.page_items[#menu.page_items+1] = page
+        end
+        page[#page+1] = i
+        used = used + item.height
     end
 end
 
 function Plugin:menu(title, items)
+    for _,item in ipairs(items) do
+        if item.select_enabled==false and item.callback then item.dim=true end
+    end
     local menu
     menu = Menu:new{
         title = title, item_table = items, is_enable_shortcut = false,
         width = require("device").screen:getWidth(), items_max_lines = 2,
+        items_font_size = 19, items_mandatory_font_size = 19,
+        is_borderless = true, items_per_page = 14, setupItemHeights = layoutMenuRows,
         close_callback = function() UIManager:close(menu) end,
     }
     function menu:onMenuHold(item)
@@ -557,32 +585,60 @@ end
 
 function Plugin:updateMenu()
     local version = assert(loadfile(self.path .. "/_meta.lua"))().version
-    self:menu("插件更新", {
-        { text = "当前版本：" .. version, select_enabled = false },
+    self:menu("关于与更新 · v" .. version, {
         { text = "检查更新", callback = function() require("km_update").show(self, worker) end },
-        { text = "从文件安装更新包", callback = function() require("km_update").chooseLocal(self, worker) end },
+        { text = "从本地安装更新", callback = function() require("km_update").chooseLocal(self, worker) end },
+        { text = "使用说明", callback = function()
+            self:menu("使用说明", {
+                {text="连接与同步", callback=function()
+                    message("在书库连接中填写 Komga 的 HTTPS 地址和账号。跨设备同步可选，使用 WebDAV 时请与手机保持相同目录和图源。账号信息保存在设备本地，请妥善保管设备及备份。")
+                end},
+                {text="阅读与下载", callback=function()
+                    message("轻点章节开始阅读，长按可下载整章。阅读缓存默认上限为 128 MiB，设为 0 可关闭自动清理。当前章节和离线下载受保护。")
+                end},
+                {text="画质与性能", callback=function()
+                    message("画质优化会调整灰度和缩放，夜间模式暂停增强。预渲染只处理已下载页面，内存不足时自动减量。原图解码会增加大图内存占用。")
+                end},
+            })
+        end },
     })
 end
 
 function Plugin:syncSettings()
-    self:menu("同步", {
-        { text = "WebDAV 同步设置", callback = function() self:connectionSettings("webdav") end },
-        { text = "自动同步：" .. (App.config.auto_sync == false and "关" or "开"), callback = function()
+    self:menu("同步设置", {
+        { text="WebDAV 连接", callback=function() self:connectionSettings("webdav") end },
+        { text=(App.config.auto_sync==false and "☐ " or "☑ ").."自动同步", callback=function()
             App.config.auto_sync = App.config.auto_sync == false
             App:saveConfig(); self:syncSettings()
         end },
-        { text = "立即同步", callback = function() self:sync() end },
+        { text="手机图源匹配", callback=function() require("km_library").sourceSettings(self) end },
     })
 end
 
 function Plugin:settings()
     self:menu("Komikku 设置", {
-        { text = "书库连接（Komga）", callback = function() self:connectionSettings("komga") end },
-        { text = "手机图源匹配（Komga）", callback = function() require("km_library").sourceSettings(self) end },
-        { text = "跨设备同步（WebDAV）", callback = function() self:syncSettings() end },
-        { text = "清理本插件旧阅读记录", callback = function() self:cleanReadingRecords() end },
-        { text = "自定义 CA 证书路径（可选）", callback = function() self:caSetting() end },
-        { text = "书架恢复", callback = function()
+        { text="书库连接", callback=function()
+            self:menu("书库连接", {
+                {text="Komga 服务器", callback=function() self:connectionSettings("komga") end},
+                {text="章节命名", callback=function() require("km_library").chapterSettings() end},
+                {text="高级网络设置", callback=function()
+                    self:menu("高级网络设置", {
+                        {text="自定义 CA 证书", callback=function() self:caSetting() end},
+                        {text="同时用于 Komga 和 WebDAV", select_enabled=false},
+                    })
+                end},
+            })
+        end },
+        { text="阅读设置", callback=function() require("km_reading").show(self) end },
+        { text="同步设置", callback=function() self:syncSettings() end },
+        { text="数据维护", callback=function() self:maintenance() end },
+        { text="关于与更新", callback=function() self:updateMenu() end },
+    })
+end
+
+function Plugin:maintenance()
+    local items = {
+        { text="恢复书架备份", callback=function()
             UIManager:show(require("ui/widget/confirmbox"):new{
                 text = "恢复上一份有效书架？当前文件会另存保留，阅读进度不变。",
                 ok_callback = function()
@@ -592,10 +648,20 @@ function Plugin:settings()
                 end,
             })
         end },
-        { text = "说明", callback = function()
-            message("配置 Komga 即可浏览、阅读和管理书架。WebDAV 为可选同步功能，地址留空即可独立使用。两种地址均使用 HTTPS。\n\n默认在线阅读，按内存余量预取 0 至 2 页；在线缓存默认上限 128 MiB，0 表示关闭自动清理。当前章节和手动离线下载受保护。\n\n账号信息保存在设备本地设置文件，请保管设备及备份。")
-        end },
-    })
+        { text="清理无效浏览资料", callback=function() require("km_storage").prune() end },
+    }
+    if self.document and self.document.is_komikku and self.document.is_open then return self:menu("数据维护",items) end
+    App.cache:runBatched(function(step)
+        return require("km_statistics").count(App.cache.root,step)
+    end,function(ok,count)
+        if ok and count>0 then
+            items[#items+1]={text="清理旧阅读统计", mandatory=tostring(count).." 条",
+                callback=function() self:cleanReadingRecords() end}
+        elseif not ok then
+            items[#items+1]={text="无法检查旧阅读统计",select_enabled=false}
+        end
+        self:menu("数据维护",items)
+    end)
 end
 
 function Plugin:cleanReadingRecords()
@@ -709,8 +775,9 @@ function Plugin:status()
             select_enabled=not App.syncing,callback=function() self:sync() end}
         line("上次成功："..(state.last_sync and os.date("%m-%d %H:%M:%S",state.last_sync) or "尚未同步"))
     else
-        items[#items+1]={text="设置 WebDAV 同步",callback=function() self:syncSettings() end}
-        line("当前仅保存在本机")
+        line("当前使用本地阅读进度")
+        items[#items+1]={text="配置跨设备同步",callback=function() self:syncSettings() end}
+        return self:menu("同步与进度", items)
     end
     if state.sync_error then line("最近结果："..state.sync_error) end
     if App.shelf_error then line(App.shelf_error) end
@@ -735,7 +802,8 @@ function Plugin:status()
         end
         if next(pending) then line("未找到对应章节："..count(pending).." 条（已保留）") end
     end
-    self:menu("同步状态", items)
+    items[#items+1]={text="同步设置",callback=function() self:syncSettings() end}
+    self:menu("同步与进度", items)
 end
 
 function Plugin:onReaderReady()
@@ -762,6 +830,7 @@ function Plugin:onPageUpdate(page)
 end
 
 function Plugin:onSuspend()
+    if self.document and self.document.km_ahead then require("km_ahead").stop(self.document) end
     if self.chapter then
         require("km_pageload").stop(self)
         App.cache:stopPrefetch()

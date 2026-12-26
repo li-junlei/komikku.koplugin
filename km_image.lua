@@ -74,6 +74,7 @@ function M.scale(w,h,width)
 end
 
 function M.clear(doc)
+    doc.km_pixels=nil
     if doc.km_preview then os.remove(doc.km_preview); doc.km_preview=nil end
     doc.km_source=nil
 end
@@ -89,8 +90,13 @@ function M.prepare(doc,path,page,original)
     f:close()
     assert(ok,"Invalid image header")
     if not kind then return path end
+    doc.km_pixels = {w=w,h=h}
     assert(w>0 and h>0,"Invalid image size")
     local free = M.memory()
+    if doc.km_worker and (not free or free<144 or
+        ((original or kind~="jpeg") and w*h>8000000)) then
+        error("Skip speculative decode")
+    end
     if original or kind ~= "jpeg" or w*h <= 4000000 then
         assert(not free or w*h*7/1048576+64 < free,"Insufficient memory")
         return path
@@ -100,7 +106,7 @@ function M.prepare(doc,path,page,original)
     assert(n>0 and (not free or free>64),"Image too large")
     if n==8 then return path end
     -- Voyage djpeg performs scaled IDCT. A single tmpfs PGM avoids lossy re-encoding.
-    local tmp = assert(os.tmpname())
+    local tmp = doc.km_worker or assert(os.tmpname())
     local command = "ulimit -f 16384 && /usr/bin/djpeg -grayscale -scale "..n.."/8 -outfile "..quote(tmp).." "..quote(path)
     local status = os.execute(command)
     local out = io.open(tmp,"rb")
@@ -112,6 +118,7 @@ function M.prepare(doc,path,page,original)
         error("Scaled decode failed")
     end
     doc.km_preview,doc.km_source=tmp,path
+    doc.km_pixels={w=math.ceil(w*n/8),h=math.ceil(h*n/8)}
     M.log("scaled "..n.."/8",page)
     return tmp
 end

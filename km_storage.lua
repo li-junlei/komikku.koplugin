@@ -19,10 +19,28 @@ local function confirm(text, task, after)
     })
 end
 
-function S.show(owner, offline, entries)
+local function covers(step)
+    local lfs = require("libs/libkoreader-lfs")
+    local root = App.root .. "/covers"
+    local total, files = 0, {}
+    if lfs.attributes(root,"mode") == "directory" then
+        for name in lfs.dir(root) do
+            step()
+            if name:match("^%x+%.jpg$") or name:match("^%x+%.jpg%.part$") then
+                local path = root .. "/" .. name
+                total = total + (lfs.attributes(path,"size") or 0); files[#files+1] = path
+            end
+        end
+    end
+    return {bytes=total,files=files}
+end
+
+function S.show(owner, offline, entries, cover)
     if not entries then
-        App.cache:runBatched(function(step) return App.cache:entries(true,step) end,function(ok,value)
-            if ok then S.show(owner,offline,value) else message(tostring(value)) end
+        App.cache:runBatched(function(step)
+            return {list=App.cache:entries(true,step),cover=offline==nil and covers(step)}
+        end,function(ok,value)
+            if ok then S.show(owner,offline,value.list,value.cover) else message(tostring(value)) end
         end)
         return
     end
@@ -33,13 +51,13 @@ function S.show(owner, offline, entries)
     if offline == nil then
         local limit = App.config.online_cache_limit_mb
         if limit == nil then limit = 128 end
-        owner:menu("缓存管理", {
-            { text = "手动离线下载", mandatory = size(offline_bytes), callback = function() S.show(owner, true) end },
-            { text = "在线阅读缓存", mandatory = size(online_bytes), callback = function() S.show(owner, false) end },
-            { text = "在线缓存上限：" .. (limit == 0 and "关闭自动清理" or (limit .. " MiB")),
-                callback = function() S.limit(owner) end },
-            { text = "封面缓存与浏览资料", callback = function() S.extras(owner) end },
-            { text = "清空在线阅读缓存", callback = function()
+        owner:menu("下载与缓存", {
+            { text="离线下载", mandatory=size(offline_bytes), callback=function() S.show(owner,true) end },
+            { text="阅读缓存", mandatory=size(online_bytes), callback=function() S.show(owner,false) end },
+            { text="封面缓存", mandatory=size(cover.bytes), select_enabled=false },
+            { text="阅读缓存上限", mandatory=limit==0 and "关闭自动清理" or (limit.." MiB"),
+                callback=function() S.limit(owner) end },
+            { text="清理阅读缓存", callback=function()
                 confirm("清空在线缓存？手动离线下载和当前阅读章节将保留。", function()
                     App.cache:runBatched(function(step)
                         for _, e in ipairs(App.cache:entries(false,step)) do
@@ -49,6 +67,16 @@ function S.show(owner, offline, entries)
                         end
                     end,function(ok,err) if not ok then message(tostring(err)) end;S.show(owner) end)
                 end, function() end)
+            end },
+            { text="清理封面缓存", callback=function()
+                confirm("删除已保存的封面？下次联网浏览时重新获取。",function()
+                    App.cache:runBatched(function(step)
+                        for _,path in ipairs(cover.files) do step();os.remove(path) end
+                    end,function(done,err)
+                        if not done then message(tostring(err)) end
+                        S.show(owner)
+                    end)
+                end,function() end)
             end },
         })
         return
@@ -65,7 +93,7 @@ function S.show(owner, offline, entries)
         end
     end
     if #items == 0 then items[1] = { text = "暂无缓存", select_enabled = false } end
-    owner:menu(offline and "手动离线下载" or "在线阅读缓存", items)
+    owner:menu(offline and "离线下载" or "阅读缓存", items)
 end
 
 function S.entry(owner, entry)
@@ -90,51 +118,22 @@ function S.entry(owner, entry)
     })
 end
 
-function S.extras(owner)
-    local lfs = require("libs/libkoreader-lfs")
-    local root = App.root .. "/covers"
-    App.cache:runBatched(function(step)
-        local total, files = 0, {}
-        if lfs.attributes(root,"mode") == "directory" then
-            for name in lfs.dir(root) do
-                step()
-                if name:match("^%x+%.jpg$") or name:match("^%x+%.jpg%.part$") then
-                    local path = root .. "/" .. name
-                    total = total + (lfs.attributes(path,"size") or 0); files[#files+1] = path
-                end
-            end
-        end
-        return {bytes=total,files=files}
-    end,function(ok,result)
-        if not ok then message(tostring(result));return end
-        owner:menu("封面与浏览资料",{
-            {text="封面缓存：" .. size(result.bytes),select_enabled=false},
-            {text="清理封面缓存",callback=function()
-                confirm("删除已保存的封面？下次联网浏览时重新获取。",function()
-                    App.cache:runBatched(function(step)
-                        for _,path in ipairs(result.files) do step();os.remove(path) end
-                    end,function(done,err) if not done then message(tostring(err)) end;S.extras(owner) end)
-                end,function() end)
-            end},
-            {text="清理无收藏、无进度、无下载的浏览资料",callback=function()
-                confirm("清理无需保留的浏览资料？",function()
-                    assert(not App.syncing,"请等待同步完成")
-                    App.cache:runBatched(function(step) return App.cache:entries(true,step) end,function(done,entries)
-                        if not done then message(tostring(entries));return end
-                        if App.syncing then message("请等待同步完成");return end
-                        local saved,count=pcall(App.pruneCatalog,App,entries)
-                        message(saved and ("已清理 " .. count .. " 部漫画的浏览资料") or tostring(count))
-                    end)
-                end,function() end)
-            end},
-        })
-    end)
+function S.prune()
+    confirm("清理没有收藏、进度或下载的漫画浏览资料？",function()
+        assert(not App.syncing,"请等待同步完成")
+        App.cache:runBatched(function(step) return App.cache:entries(true,step) end,function(done,entries)
+            if not done then message(tostring(entries));return end
+            if App.syncing then message("请等待同步完成");return end
+            local saved,count=pcall(App.pruneCatalog,App,entries)
+            message(saved and ("已清理 " .. count .. " 部漫画的浏览资料") or tostring(count))
+        end)
+    end,function() end)
 end
 
 function S.limit(owner)
     local dialog
     dialog = require("ui/widget/inputdialog"):new{
-        title = "在线缓存上限（MiB）", input = tostring(App.config.online_cache_limit_mb or 128),
+        title = "阅读缓存上限（MiB）", input = tostring(App.config.online_cache_limit_mb or 128),
         input_hint = "0 关闭自动清理；1–4096。优先删除最早阅读的章节。",
         buttons = { {
             { text = "取消", callback = function() UI:close(dialog) end },

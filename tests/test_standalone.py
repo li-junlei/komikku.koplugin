@@ -410,21 +410,23 @@ def install(Checks):
             local menu
             function plugin:menu(title,items) menu=items end
             local items={};plugin:addToMainMenu(items)
-            local action=items.komikku.sub_item_table[1]
-            assert(action.enabled_func() and action.text_func()=='将当前漫画加入书架')
+            local current=items.komikku.sub_item_table[1]
+            current.callback()
+            local action=menu[5]
+            assert(action.text=='加入书架')
             action.callback()
             assert(menu[1].text=='未分类')
             menu[1].callback()
             assert(App:find(m.key).favorite and doc.is_open and plugin.document==doc)
             assert(App:current(App:find(m.key),m.chapters[1]).page==2)
             assert(App.state.local_progress[key].page==2)
-            assert(action.text_func()=='管理当前漫画的书架收藏')
+            current.callback();action=menu[5];assert(action.text=='管理收藏')
             action.callback();assert(menu[1].text=='更改分类')
-            doc.is_open=false;assert(not action.enabled_func())
+            doc.is_open=false
             menu=nil;action.callback();assert(menu==nil)
             plugin.document={is_komikku=false}
             items={};plugin:addToMainMenu(items)
-            assert(#items.komikku.sub_item_table==8)
+            assert(#items.komikku.sub_item_table==6)
         '''.encode())
 
     Checks.setup_standalone = setup

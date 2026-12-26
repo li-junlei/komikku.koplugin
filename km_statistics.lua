@@ -13,20 +13,36 @@ function S.exclude(ui, document)
     stats.onReaderReady, stats.initData, stats.getIdBookDB, stats.insertDB = nothing, nothing, nothing, nothing
 end
 
-function S.clean(root, backup_root)
+local function scan(root, backup_root, step)
     local lfs = require("libs/libkoreader-lfs")
     local path = require("datastorage"):getSettingsDir() .. "/statistics.sqlite3"
     if not lfs.attributes(path) then return 0 end
     local hashes = {}
     local settings = require("docsettings")
     for name in lfs.dir(root) do
+        if step then step() end
         local dir = root .. "/" .. name
         if name:match("^%x+$") and lfs.attributes(dir, "mode") == "directory" then
-            local sidecar = settings:open(dir .. "/chapter.kmk")
-            local hash = sidecar:readSetting("partial_md5_checksum")
+            local chapter = dir .. "/chapter.kmk"
+            local hash
+            if not backup_root and settings.findSidecarFile then
+                -- DocSettings:open can remove damaged files. A menu probe must only read.
+                local file = settings:findSidecarFile(chapter)
+                local input = file and io.open(file, "rb")
+                if input then
+                    for line in input:lines() do
+                        hash = line:match('%["partial_md5_checksum"%]%s*=%s*"(%x+)"')
+                        if hash then break end
+                    end
+                    input:close()
+                end
+            else
+                hash = settings:open(chapter):readSetting("partial_md5_checksum")
+            end
             if type(hash) == "string" and #hash == 32 and hash:match("^%x+$") then hashes[hash] = true end
         end
     end
+    if not next(hashes) then return 0 end
     local conn = require("lua-ljsqlite3/init").open(path)
     local backup, statements = nil, {}
     local function prepare(sql)
@@ -40,7 +56,7 @@ function S.clean(root, backup_root)
             local n = tonumber(row[1]) or 0
             if n > 0 then count = count + n; found[#found + 1] = hash end
         end
-        if count == 0 then return 0 end
+        if not backup_root or count == 0 then return count end
         select:reset()
         backup = backup_root .. "/statistics-before-clean-" .. os.date("%Y%m%d-%H%M%S") .. ".sqlite3"
         assert(not lfs.attributes(backup), "统计备份已存在，请稍后再试")
@@ -53,11 +69,19 @@ function S.clean(root, backup_root)
         conn:exec("COMMIT")
         return count
     end)
-    if not ok then pcall(conn.exec, conn, "ROLLBACK") end
+    if not ok and backup_root then pcall(conn.exec, conn, "ROLLBACK") end
     for _, stmt in ipairs(statements) do stmt:close() end
     conn:close()
     if not ok then error(result) end
     return result, backup
+end
+
+function S.count(root, step)
+    return scan(root, nil, step)
+end
+
+function S.clean(root, backup_root)
+    return scan(root, assert(backup_root))
 end
 
 return S

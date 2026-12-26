@@ -4,8 +4,13 @@ function N.install(ui, document, owner)
     if not document or not document.is_komikku or ui._komikku_navigation then return end
     ui._komikku_navigation = true
     if ui.hinting then
-        -- Native hinting also computes future-page zoom before calling document:hintPage().
-        ui.hinting.onHintPage = function() return true end
+        -- Defer even the zoom calculation: it may decode a large JPEG.
+        ui.hinting.onHintPage = function()
+            if ui.view and ui.view.hinting and document.is_open then
+                require("km_ahead").schedule(ui,document)
+            end
+            return true
+        end
     end
     if owner and ui.toc then
         local show_toc = ui.toc.onShowToc
