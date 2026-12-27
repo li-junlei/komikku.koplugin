@@ -44,6 +44,12 @@ function Plugin:init()
         require("km_navigation").install(self.ui, self.document, self)
         local m = self.document.km_manifest
         self.manga, self.chapter = App:find(m.manga_key, m.chapter_key)
+        self.document.km_failure=function(number)
+            UIManager:nextTick(function()
+                if self.chapter and self.document.is_open and self.ui:getCurrentPage()==number
+                    and self.document.km_bad_page==number then require("km_pageload").start(self) end
+            end)
+        end
     end
 end
 
@@ -409,15 +415,19 @@ function Plugin:prepareChapter(m, c, metadata_only)
     return { manifest = manifest, dir = dir, page = page }
 end
 
-function Plugin:openChapter(m, c)
+function Plugin:openChapter(m, c, edge)
     local ready
     local function run()
         Trapper:wrap(function()
+            if edge and (not self.chapter or not self.document.is_open) then return end
+            if edge then require("km_ahead").handoff(self.document,App.cache:directory(c.url).."/chapter.kmk") end
+            require("km_continuous").stop(self)
             App.cache:stopPrefetch()
             App.cache.opening_dir = App.cache:directory(c.url)
             local result = ready or worker(function() return self:prepareChapter(m, c, true) end,
                 "正在准备漫画…（点击可取消）")
             if not result then App.cache.opening_dir=nil;return end
+            if edge then result.page=edge==1 and 1 or #result.manifest.pages end
             local path = result.dir .. "/chapter.kmk"
             local settings = require("docsettings"):open(path)
             settings:saveSetting("last_page", result.page)
@@ -426,7 +436,11 @@ function Plugin:openChapter(m, c)
             App.cache:markRead(result.dir)
             App.cache:requestEviction(result.dir)
             self:closeMenus()
-            require("apps/reader/readerui"):showReader(path, require("km_document"))
+            if edge then
+                self.ui:switchDocument(path,true,nil,require("km_document"))
+            else
+                require("apps/reader/readerui"):showReader(path, require("km_document"))
+            end
             App.cache.opening_dir=nil
         end)
     end
@@ -441,8 +455,9 @@ function Plugin:openChapter(m, c)
         end
         local page = math.max(1, math.min(App:current(m, c).page + 1, #manifest.pages))
         if manifest.manga_key==m.key and manifest.chapter_key==c.key and manifest.title==m.title.." · "..c.name then
-            ready={dir=dir,page=page}
+            ready={dir=dir,page=page,manifest=manifest}
         end
+        if edge then page=edge==1 and 1 or #manifest.pages end
         if App.cache:hasPage(dir, page) then run(); return end
     end
     NetworkMgr:runWhenConnected(run)
@@ -476,10 +491,10 @@ function Plugin:downloadWithProgress(manifest, dir)
         closed = true
         return ProgressDialog.onCloseWidget(self)
     end
-    local poll
+    local poll, cursor = nil, {}
     poll = function()
         if closed then return end
-        local done, total, current, bytes = App.cache:downloadProgress(manifest, dir)
+        local done, total, current, bytes = App.cache:downloadProgress(manifest, dir, cursor)
         local percent = math.floor(done * 100 / total)
         local text = string.format("%d / %d 页（%d%%）", done, total, percent)
         if current then text = text .. string.format(" · 第 %d 页：%.0f KiB", current, bytes / 1024) end
@@ -548,18 +563,35 @@ function Plugin:refreshReadingIdentity()
     end
 end
 
-function Plugin:nextChapter(direction)
+function Plugin:adjacent(direction)
     self:refreshReadingIdentity()
     if not self.chapter then return end
     local list = self:orderedChapters(self.manga)
     for i, c in ipairs(list) do
         if c.key == self.chapter.key then
-            local target = list[i + (direction or 1)]
-            if target then self:openChapter(self.manga, target)
-            else message(direction == -1 and "已经是第一章。" or "已经是最后一章。") end
-            return
+            return list[i + (direction or 1)]
         end
     end
+end
+
+function Plugin:nextChapter(direction,continuous)
+    local target=self:adjacent(direction)
+    if target then self:openChapter(self.manga,target,continuous and direction)
+    else message(direction == -1 and "已经是第一章。" or "已经是最后一章。") end
+end
+
+function Plugin:turnChapter(direction)
+    if App.config.comic_continuous==false or not self:adjacent(direction) then return false end
+    if self.turn_pending then return true end
+    self.turn_pending=true
+    local page=self.ui:getCurrentPage()
+    UIManager:nextTick(function()
+        self.turn_pending=nil
+        if self.chapter and self.document.is_open and self.ui:getCurrentPage()==page then
+            self:nextChapter(direction,true)
+        end
+    end)
+    return true
 end
 
 function Plugin:readerContents()
@@ -572,6 +604,7 @@ function Plugin:readerContents()
         { text = "上一章", select_enabled = index and index > 1 or false,
             callback = run(function() self:nextChapter(-1) end) },
         { text = "重试当前章节", callback = run(function() self:openChapter(self.manga, self.chapter) end) },
+        { text = "本页修复与重试", callback = run(function() require("km_pageload").options(self) end) },
         { text = "下一章", select_enabled = index and index < #list or false,
             callback = run(function() self:nextChapter(1) end) },
     }
@@ -585,7 +618,10 @@ end
 
 function Plugin:updateMenu()
     local version = assert(loadfile(self.path .. "/_meta.lua"))().version
+    local quality = require("km_quality")
     self:menu("关于与更新 · v" .. version, {
+        { text = (require("km_update").voyage() and "Voyage 更新 · " or "通用更新 · ")
+            .. (quality.accelerated and quality.canFinish and "原生库已加载" or "未加载原生库"), select_enabled=false },
         { text = "检查更新", callback = function() require("km_update").show(self, worker) end },
         { text = "从本地安装更新", callback = function() require("km_update").chooseLocal(self, worker) end },
         { text = "使用说明", callback = function()
@@ -812,31 +848,42 @@ function Plugin:onReaderReady()
     if not self.chapter then return end
     local doc = self.document
     if not require("km_pageload").start(self) then return end
-    App.cache:prefetch(doc.km_manifest, doc.km_dir, self.ui:getCurrentPage())
+    self:planPages(self.ui:getCurrentPage())
+end
+
+function Plugin:planPages(page)
+    local doc=self.document
+    local previous=doc.km_direction or 1
+    doc.km_direction=App.cache:prefetch(doc.km_manifest,doc.km_dir,page) or 1
+    if doc.km_direction~=previous and self.ui.hinting then self.ui.hinting:onHintPage() end
+    if doc.km_manifest.pages then require("km_continuous").plan(self,page) end
 end
 
 function Plugin:onPageUpdate(page)
     if self.document and self.document.is_komikku then UIManager:setDirty(self.ui.dialog, "full") end
     if not self.chapter then return end
     UIManager:nextTick(function()
-        if not self.document or not self.document.is_open then return end
+        if not self.chapter or not self.document or not self.document.is_open then return end
         local doc = self.document
         if self.ui:getCurrentPage() ~= page then return end
         if not require("km_pageload").start(self) then return end
         local ok, err = pcall(App.record, App, self.manga, self.chapter, page, doc:getPageCount(), doc.km_dir)
         if not ok then message(errorText(err)) end
-        App.cache:prefetch(doc.km_manifest, doc.km_dir, page)
+        self:planPages(page)
     end)
 end
 
 function Plugin:onSuspend()
+    require("km_continuous").stop(self)
     if self.document and self.document.km_ahead then require("km_ahead").stop(self.document) end
     if self.chapter then
         require("km_pageload").stop(self)
         App.cache:stopPrefetch()
-        local ok, err = pcall(App.record, App, self.manga, self.chapter, self.ui:getCurrentPage(),
-            self.document:getPageCount(), self.document.km_dir)
-        if not ok then message(errorText(err)) end
+        if self.document.km_bad_page~=self.ui:getCurrentPage() then
+            local ok, err = pcall(App.record, App, self.manga, self.chapter, self.ui:getCurrentPage(),
+                self.document:getPageCount(), self.document.km_dir)
+            if not ok then message(errorText(err)) end
+        end
         local saved, failure = pcall(App.saveState, App)
         if not saved then message(errorText(failure)) end
     end
@@ -865,7 +912,9 @@ end
 function Plugin:onResume()
     if self.chapter and NetworkMgr:isConnected() then
         self:onNetworkConnected()
-        UIManager:nextTick(function() if self.chapter then require("km_pageload").start(self) end end)
+        UIManager:nextTick(function()
+            if self.chapter and require("km_pageload").start(self) then self:planPages(self.ui:getCurrentPage()) end
+        end)
     end
 end
 

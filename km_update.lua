@@ -32,6 +32,11 @@ function U.get(config, address, destination)
     error("GitHub 下载跳转次数过多")
 end
 
+function U.voyage()
+    local ok,device=pcall(require,"device")
+    return ok and device.model=="KindleVoyage" and require("ffi").arch=="arm"
+end
+
 function U.check(config, current)
     local bytes = U.get(config, "https://github.com/" .. U.repository .. "/releases/latest/download/update.json")
     return U.release(bytes, current)
@@ -43,7 +48,8 @@ function U.release(bytes, current)
         and not release.draft and not release.prerelease, "GitHub 版本信息无效")
     if not U.newer(release.tag_name, current) then return { available = false } end
     local version = release.tag_name:gsub("^v", "")
-    local name = "komikku-koplugin-" .. version .. ".zip"
+    local voyage = U.voyage()
+    local name = "komikku-koplugin-" .. version .. (voyage and "-voyage.zip" or ".zip")
     for _, asset in ipairs(release.assets or {}) do
         if asset.name == name then
             assert(type(asset.size) == "number" and asset.size > 0 and asset.size <= 32 * 1024 * 1024,
@@ -52,11 +58,11 @@ function U.release(bytes, current)
                 "Release 缺少有效的安装包 SHA256")
             local address = "https://github.com/" .. U.repository .. "/releases/download/" .. release.tag_name .. "/" .. name
             assert(asset.browser_download_url == address, "更新安装包地址无效")
-            return { available = true, version = version, size = asset.size, url = address,
+            return { available = true, version = version, size = asset.size, url = address, voyage=voyage,
                 sha256 = asset.digest:sub(8):lower() }
         end
     end
-    error("该版本尚未上传插件安装包")
+    error(voyage and "该版本暂无 Voyage 优化包，保留当前版本。" or "该版本尚未上传插件安装包")
 end
 
 function U.paths(plugin)
@@ -73,6 +79,7 @@ function U.clean(path)
 end
 
 function U.stage(config, release, zip, plugin, local_file)
+    assert(not release.voyage or U.voyage(), "此原生包仅适用于 Kindle Voyage")
     local size = local_file and require("libs/libkoreader-lfs").attributes(zip, "size") or U.get(config, release.url, zip)
     assert(size == release.size, "更新下载不完整，原插件未修改")
     local bytes = assert(F.read(zip), "无法读取更新安装包")
@@ -90,12 +97,17 @@ function U.stage(config, release, zip, plugin, local_file)
                 assert(entry.path == "komikku.koplugin/" or entry.path == "komikku.koplugin/docs/", "更新包含意外目录")
             else
                 assert(entry.mode == "file" and name and (name:match("^[%w_]+%.lua$")
+                    or (release.voyage and name == "km_voyage.so")
                     or name == "README.md" or name:match("^docs/[%w_-]+%.md$")), "更新包含不安全路径或文件类型")
                 assert(not seen[name], "更新包含重复文件")
                 count, total = count + 1, total + tonumber(entry.size)
                 assert(count <= 256 and entry.size >= 0 and entry.size <= 1024 * 1024 and total <= 8 * 1024 * 1024,
                     "更新解压大小超限")
                 local content = assert(arc:extractToMemory(entry.path), "更新文件解压失败")
+                if name == "km_voyage.so" then
+                    assert(content:sub(1,6)=="\127ELF\1\1" and content:sub(17,20)=="\3\0\40\0",
+                        "Voyage 原生库架构错误")
+                end
                 if name:match("%.lua$") then assert(loadstring(content, "@" .. name), "更新包含无效 Lua 文件") end
                 if name == "_meta.lua" then
                     assert(content:match('version%s*=%s*"([%d.]+)"') == release.version, "安装包版本与 Release 不一致")
@@ -106,6 +118,7 @@ function U.stage(config, release, zip, plugin, local_file)
             end
         end
         assert(not arc.err, "更新安装包损坏")
+        assert(not release.voyage or seen["km_voyage.so"], "更新缺少 Voyage 原生库")
         assert(seen["main.lua"] and seen["_meta.lua"] and seen["km_update.lua"], "更新缺少必要文件")
         for name in pairs(seen) do
             if name:match("%.lua$") then
@@ -192,7 +205,9 @@ end
 function U.localRelease(path, current)
     local lfs = require("libs/libkoreader-lfs")
     local folder, name = path:match("^(.*)/([^/]+)$")
-    assert(folder and name:match("^komikku%-koplugin%-%d+%.%d+%.%d+%.zip$"), "请选择正式插件安装包 ZIP")
+    local suffix=U.voyage() and "%-voyage%.zip$" or "%.zip$"
+    assert(folder and name:match("^komikku%-koplugin%-%d+%.%d+%.%d+"..suffix),
+        U.voyage() and "请选择 Voyage 专用版 ZIP" or "请选择正式插件安装包 ZIP")
     local manifest = folder .. "/update.json"
     local size = lfs.attributes(manifest, "size")
     assert(size and size > 0 and size <= 65536, "请将同一 Release 的 update.json 与 ZIP 放在同一目录")

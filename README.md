@@ -12,7 +12,7 @@
 - 收藏、分类和阅读进度先保存到设备；配置 WebDAV 后，与其他设备合并同一个书架。
 - 直接浏览 Komga 在线书库，按手机 Komga 扩展相同规则搜索、筛选和排序，支持封面及列表显示。
 - 按 Komikku 1.14.1 的 `version` 规则合并收藏和阅读进度：版本高者优先，相同版本保留设备的待同步改动；只处理 Komga，其他来源的远端数据原样保留。
-- 在线逐页加载、按内存预取 0 至 2 页、整章下载及离线阅读；下载中断后可继续。
+- 在线逐页加载、动态预取、整页连续跨章、单页修复及整章离线下载，下载中断后可继续。
 - 使用 KOReader 原生分页阅读器和 MuPDF 图片后端，复用缩放、横屏、手动裁边等功能。
 - 漫画进度在插件内保存，可选跨设备同步，不加入 KOReader 内置历史、阅读统计、日历和时间线。
 - 书架支持列表和每页六本的封面模式，可搜索名称，按最近阅读、最近加入或名称排序，筛选未读、阅读中、已读和完整离线下载；Komga 书库列表按屏幕容量分页显示。
@@ -20,11 +20,11 @@
 - 设置页面配置 Komga、WebDAV、同步目录、自动同步及可选的自定义 CA 证书。
 - 自动同步：打开在线书架、关闭漫画、阅读时恢复联网或唤醒且已联网；后台运行，不拦截触摸、不弹成功窗口，也可手动同步。
 
-当前版本为 **v0.8.0**。[查看本次更新与升级方法](docs/release-0-8-0.md)。
+当前版本为 **v0.9.0**。[查看本次更新与升级方法](docs/release-0-9-0.md)。
 
 ## 安装
 
-1. 从 [GitHub Release](https://github.com/li-junlei/komikku.koplugin/releases/latest) 下载 `komikku-koplugin-版本号.zip`，将其中的 `komikku.koplugin` 文件夹复制到 Kindle 的 `koreader/plugins/`。不要使用 GitHub 自动生成的 Source code ZIP。
+1. 从 [GitHub Release](https://github.com/li-junlei/komikku.koplugin/releases/latest) 下载 Voyage 专用包 `komikku-koplugin-版本号-voyage.zip` 或其他设备的通用包 `komikku-koplugin-版本号.zip`，将其中的 `komikku.koplugin` 文件夹复制到 `koreader/plugins/`。不要使用 GitHub 自动生成的 Source code ZIP。
 2. 重启 KOReader，在菜单中找到 **Komikku 漫画 → 设置**。
 3. 填写 **书库连接 → Komga 服务器**：HTTPS 地址、用户名、密码。地址可带反向代理的路径前缀。
 4. 打开 **在线书库**，选择漫画后即可阅读或 **加入书架**。也可在章节列表中刷新章节、管理收藏。
@@ -47,9 +47,9 @@
 
 从 v0.6.0 升级时打开 **Komikku 漫画 → 更新 → 检查更新**。新版入口为 **Komikku 漫画 → 设置 → 关于与更新 → 检查更新**。安装后重启 KOReader。
 
-[v0.8.0 更新日志](docs/release-0-8-0.md) · 历史说明见 [GitHub Release](https://github.com/li-junlei/komikku.koplugin/releases)。
+[v0.9.0 更新日志](docs/release-0-9-0.md) · 历史说明见 [GitHub Release](https://github.com/li-junlei/komikku.koplugin/releases)。
 
-Kindle Voyage 用户请手动安装 `komikku-koplugin-0.8.0-voyage-local.zip`，以使用原生缩放、智能裁白边、锐化和误差扩散。插件内更新使用不包含原生库的通用包。
+Kindle Voyage 从旧版首次升级请手动安装 `komikku-koplugin-0.9.0-voyage.zip`。从 v0.9.0 起，Voyage 自动匹配专用包。可在「关于与更新」查看原生库加载状态。
 
 - **手动更新**：退出 KOReader，用最新安装包中的 `komikku.koplugin` 覆盖同名插件目录，再启动 KOReader。配置、书架、缓存和阅读进度保存在插件目录之外；不要删除 `koreader/komikku/` 或 `koreader/settings/komikku.lua`。
 - **从文件安装**：把同一 Release 的正式插件 ZIP 和 `update.json` 放在 Kindle 的同一个目录，打开 **设置 → 关于与更新 → 从本地安装更新**，长按选择 ZIP。无需联网；校验大小、SHA256、版本和包内文件后安装。允许重装当前版本，不允许降级。此入口需要设备上已安装支持本地安装的插件版本；旧版可先手动覆盖升级。
@@ -99,7 +99,11 @@ Kindle Voyage 用户请手动安装 `komikku-koplugin-0.8.0-voyage-local.zip`，
 - **下载与缓存** 可查看并清理封面。**设置 → 数据维护 → 清理无效浏览资料** 可清理没有收藏、阅读进度或下载关联的浏览资料。封面占用独立显示，不计入在线章节缓存上限。
 - 加载失败时显示错误页，不把错误页当作已阅读。检查网络后从阅读器目录中重试当前章节。
 
-阅读页面尚未缓存时显示可取消的进度框，下载在后台执行，绘制过程不发起网络请求；原生后续页渲染提示仅对本插件漫画关闭。后台按内存余量串行预取最多 2 页。单张图片下载上限 256 MiB，超限、超时和存储写入失败分别提示；更新安装包仍限制为 32 MiB。网络很差或原图非常大时仍可提前下载整章；图片保持原尺寸，原始大图的最终解码仍可能耗时。
+阅读页面尚未缓存时显示可取消的进度框，下载在后台执行，绘制过程不发起网络请求。单张图片下载上限 256 MiB，更新安装包上限 32 MiB。网络很差或原图非常大时可提前下载整章。
+
+「阅读设置 → 阅读性能 → 整页连续跨章」默认开启。末页继续翻至下一章首页，首页回翻至上一章末页。放大平移、滚动和搜索保留原操作。目录中的手动选章仍按原进度续读。
+
+「目录 → 本页修复与重试」可重新下载本页、使用标准画质重试、跳过或查看错误。联网时，每页在本次打开章节期间最多自动重试一次。新图片通过解码检查后才替换旧文件。
 
 ## 阅读设置与记录
 
@@ -145,10 +149,10 @@ Kindle Voyage 用户请手动安装 `komikku-koplugin-0.8.0-voyage-local.zip`，
 
 ```text
 python tests/run_tests.py
-python tools/build_package.py
+python tools/build_package.py --voyage
 ```
 
-发布新版本时，将 `_meta.lua` 的版本号改为三段数字，打包后将 ZIP 和 `dist/update.json` 一起上传至对应的 `v版本号` 正式 Release。更新器忽略预发布版；`update.json` 必须与该 Release 的安装包一致。
+发布新版本时，将 `_meta.lua` 的版本号改为三段数字，打包后将两个 ZIP 和 `dist/update.json` 一起上传至对应的 `v版本号` 正式 Release。省略 `--voyage` 只生成通用包和单包清单。
 
 本地自检覆盖同步协议、冲突处理、网络与下载、缓存、书架与阅读器交互、阅读记录隔离和更新校验。详见 [协议说明](docs/protocol.md) 和 [实施方案](docs/plan.md)。
 
@@ -164,11 +168,11 @@ Voyage 本地包附带 ARMv7 NEON 库。适合整页灰度阅读，缩小时使�
 
 可用内存低于 96 MiB、解码后超过 500 万像素、分块、旋转或缺少原生库时使用 MuPDF 缩放。完整灰度页仍可进行色阶调整。缩放中间缓存只存最多 24 行。翻页时临时解码的页面与 MuPDF 内部缓存另计。
 
-在 Windows 使用 Android NDK 26 执行 `./tools/build_voyage.ps1 -Ndk <NDK目录>`，再运行 `python tools/build_package.py --voyage`。将本地 ZIP 手动解压到 KOReader 的 plugins 目录，重启 KOReader。通用更新包不含原生库，覆盖更新后需重新安装匹配的 Voyage 版本。
+需要重编原生库时，在 Windows 使用 Android NDK 26 执行 `./tools/build_voyage.ps1 -Ndk <NDK目录>`，再运行 `python tools/build_package.py --voyage`。通用包不含原生库，专用包缺失时 Voyage 会保留当前版本。
 
 - 默认对超过 400 万像素的 JPEG 读取真实帧尺寸，使用 Voyage 的 /usr/bin/djpeg 按八分之一档位直接解码为灰度，目标宽度至少为屏幕短边的 1.5 倍，像素上限 800 万优先。只在临时目录保留当前页的 PGM。原始下载文件不变。
 - 在「阅读设置 → 阅读性能 → 图片解码 → 原图（高内存）」可切换为直接打开原文件。开关会保存。原图超出内存预算时会显示错误占位页。PNG 仅做内存预检，其他格式沿用 MuPDF。
-- 漫画使用固定页面布局，保留手动裁边，跳过 PDF 自动裁边、重排和整页优化。下载完成仅更新对应页缓存。估计可用内存低于 96 MiB 时不额外预取，96 至不足 180 MiB 预取一页，其余预取两页。
+- 漫画使用固定页面布局。网络预取与内存预渲染分开控制。估计可用内存低于 96 MiB 时不额外预取，96 至不足 180 MiB 预取一页。内存充足时正常向前预取 3 页、快速连翻 6 页、下载较慢时 5 页、反向 2 页。
 - 在 crash.log 搜索 Komikku 可查看缩放、抽样渲染和失败记录。RSS 和峰值以 KiB 计，属于整个阅读进程。可用内存是估计值，不保证一次分配成功。
 
 ### 书架和阅读操作

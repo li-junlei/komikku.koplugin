@@ -12,6 +12,7 @@ local function apply(owner,kind)
     local doc=owner.document
     if not doc or not doc.is_komikku or not doc.is_open then return end
     if doc.km_ahead then require("km_ahead").stop(doc) end
+    if doc.km_cross then require("km_ahead").discard(doc) end
     if kind=="ahead" then
         if depth(App.config)>0 and owner.ui.hinting then owner.ui.hinting:onHintPage() end
         return
@@ -83,6 +84,14 @@ function R.performance(owner)
         choice(owner,"图片解码",c.comic_original==true,{{false,"标准"},{true,"原图（高内存）"}},function(value)
             c.comic_original=value
             apply(owner,"decode")
+        end),
+        choice(owner,"整页连续跨章",c.comic_continuous~=false,{{true,"开启"},{false,"关闭"}},function(value)
+            c.comic_continuous=value
+            App:saveConfig()
+            if owner.chapter then
+                require("km_continuous").stop(owner)
+                if value then owner:planPages(owner.ui:getCurrentPage()) end
+            end
         end),
     })
 end

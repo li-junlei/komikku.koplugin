@@ -11,10 +11,8 @@ local function cleanup(job)
     if job.mem then C.munmap(job.mem,bytes); job.mem=nil end
 end
 
-function A.stop(doc)
-    local job=doc.km_ahead
+local function cancel(job)
     if not job then return end
-    doc.km_ahead=nil
     local ui=require("ui/uimanager")
     ui:unschedule(job.tick)
     if job.pid then
@@ -26,6 +24,12 @@ function A.stop(doc)
         end
         reap()
     else cleanup(job) end
+end
+
+function A.stop(doc)
+    local job=doc.km_ahead
+    doc.km_ahead=nil
+    cancel(job)
 end
 
 local function render(ui,doc,job)
@@ -99,6 +103,70 @@ local function publish(doc,job)
     return remember(doc,job,key)
 end
 
+-- Retain at most one completed first page across ReaderUI:switchDocument.
+-- The new document supplies its own hash, so different zoom/gamma never hit.
+local transfer
+function A.discard(doc)
+    local job=doc.km_cross
+    doc.km_cross=nil
+    cancel(job)
+end
+
+function A.preview(ui,doc,path)
+    local state=ui.view.state
+    if doc.km_cross or ffi.os~="Linux" or not ui.zooming or doc.render_color or state.rotation~=0
+        or require("km_app").config.comic_ahead==false or (Image.memory() or 0)<200 then return end
+    local timer=require("ui/uimanager")
+    local util=require("ffi/util")
+    require("ffi/posix_h")
+    local job={path=path,n=1,gamma=state.gamma,saturation=state.saturation,tries=0,
+        background=doc.configurable.background_cleanup or 0,mode=doc.render_mode,tmp=assert(os.tmpname())}
+    local ptr=C.mmap(nil,bytes,C.PROT_READ+C.PROT_WRITE,C.MAP_SHARED+C.MAP_ANONYMOUS,-1,0)
+    if ptr==ffi.cast("void*",-1) then cleanup(job);return end
+    job.mem=ptr
+    job.pid=util.runInSubProcess(function()
+        -- Only the fork swaps the zoom controller's document.
+        local nextdoc=require("km_document"):new{file=path,km_worker=job.tmp}
+        nextdoc.configurable.background_cleanup=job.background
+        ui.document=nextdoc
+        render(ui,nextdoc,job)
+    end,false)
+    if not job.pid then cleanup(job);return end
+    doc.km_cross=job
+    job.tick=function()
+        if doc.km_cross~=job then return end
+        job.tries=job.tries+1
+        if util.isSubProcessDone(job.pid) then
+            job.pid=nil
+            if ffi.cast("double*",ptr)[0]~=1 then A.discard(doc) end
+        elseif job.tries>=80 or (Image.memory() or 0)<112 then A.discard(doc)
+        else timer:scheduleIn(.1,job.tick) end
+    end
+    timer:scheduleIn(.1,job.tick)
+end
+
+function A.handoff(doc,path)
+    local job=doc.km_cross
+    if not job or job.path~=path or job.pid then return end
+    if transfer then cleanup(transfer) end
+    transfer,doc.km_cross=job,nil
+    require("ui/uimanager"):scheduleIn(10,function()
+        if transfer==job then transfer=nil;cleanup(job) end
+    end)
+end
+
+function A.adopt(doc)
+    local job=transfer
+    if not job or job.path~=doc.file then return end
+    transfer=nil
+    if not doc.render_color and (doc.configurable.background_cleanup or 0)==job.background
+        and doc.render_mode==job.mode and require("km_app").config.comic_ahead~=false then
+        job.signature=doc:getFullPageHash(1,1,0,job.gamma,job.saturation)
+        pcall(publish,doc,job)
+    end
+    cleanup(job)
+end
+
 -- A turn may land between child exit and the next timer poll. Never wait.
 function A.take(doc)
     local job=doc.km_ahead
@@ -120,7 +188,8 @@ function A.schedule(ui,doc)
     if App.config.comic_ahead==false or doc.render_color or state.rotation~=0 then
         A.stop(doc);return
     end
-    local n=state.page+1
+    local direction=doc.km_direction or 1
+    local n=state.page+direction
     local function cached(page)
         local ready=doc.km_ready and doc.km_ready[page%2]
         return ready and ready.signature==doc:getFullPageHash(page,1,0,state.gamma,state.saturation)
@@ -128,7 +197,7 @@ function A.schedule(ui,doc)
     end
     if doc.km_manifest.pages[n] and cached(n) then
         if App.config.comic_ahead_two==false then A.stop(doc);return end
-        n=n+1
+        n=n+direction
     end
     if not doc.km_manifest.pages[n] or doc.km_bad_page==n or cached(n) then A.stop(doc);return end
     if old and old.n==n and old.gamma==state.gamma and old.saturation==state.saturation then return end
@@ -140,9 +209,9 @@ function A.schedule(ui,doc)
     end
     job.signature=signature()
     local function step()
-        local distance=n-ui.view.state.page
-        if not doc.is_open or ui.document~=doc or (distance~=1 and
-            (distance~=2 or App.config.comic_ahead_two==false or not cached(n-1)))
+        local distance=(n-ui.view.state.page)*direction
+        if not doc.is_open or ui.document~=doc or direction~=(doc.km_direction or 1) or (distance~=1 and
+            (distance~=2 or App.config.comic_ahead_two==false or not cached(n-direction)))
             or App.config.comic_ahead==false or signature()~=job.signature then
             A.stop(doc);return
         end

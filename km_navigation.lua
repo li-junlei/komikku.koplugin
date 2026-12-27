@@ -3,6 +3,20 @@ local N = {}
 function N.install(ui, document, owner)
     if not document or not document.is_komikku or ui._komikku_navigation then return end
     ui._komikku_navigation = true
+    -- Only intercept real, single-step turns in full-page mode. Keep search,
+    -- continuous scrolling and zoomed panning on KOReader's normal path.
+    if owner and ui.paging and ui.paging.onGotoPageRel then
+        local turn=ui.paging.onGotoPageRel
+        function ui.paging:onGotoPageRel(diff,probe)
+            local va,area=self.visible_area,self.page_area
+            if owner.chapter and document.is_open and ui.document==document and not probe
+                and va and area and va.w>=area.w and va.h>=area.h
+                and ((diff==1 and self.current_page==self.number_of_pages)
+                    or (diff==-1 and self.current_page==1))
+                and owner:turnChapter(diff) then return true end
+            return turn(self,diff,probe)
+        end
+    end
     if ui.hinting then
         -- Defer even the zoom calculation: it may decode a large JPEG.
         ui.hinting.onHintPage = function()

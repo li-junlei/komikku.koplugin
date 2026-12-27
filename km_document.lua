@@ -54,7 +54,7 @@ function D:init()
             local image
             if ok then
                 local opened, result = pcall(function()
-                    return pdf.openDocument(Image.prepare(owner,path,number,App.config.comic_original))
+                    return pdf.openDocument(Image.prepare(owner,path,number,App.config.comic_original and owner.km_standard~=number))
                 end)
                 if opened and result then
                     image = result
@@ -83,6 +83,7 @@ function D:init()
             end
             if not ok then
                 if owner.km_worker then error("Preview unavailable") end
+                if owner.km_bad_page==number and owner.km_failure then owner.km_failure(number) end
                 local status = owner.km_page_status and owner.km_page_status[number]
                 local title = owner.km_bad_page == number and "Image unavailable. Try standard quality." or status == "cancelled" and "Download cancelled" or (status == "failed" and "Page unavailable" or "Loading page...")
                 image = pdf.openDocumentFromText("<html><body><h2>" .. title .. "</h2><p>Wait for the progress dialog, or turn to another page. Retry this chapter from the contents menu.</p></body></html>", "text/html")
@@ -99,7 +100,7 @@ function D:init()
                 pcall(page.close,page)
                 image:close()
             end, draw = function(_, dc, bb, ...)
-                local quality = ok and owner:qualityEnabled()
+                local quality = ok and owner.km_standard~=number and owner:qualityEnabled()
                 local x,y = ...
                 if quality then
                     local success,done = pcall(function()
@@ -117,10 +118,7 @@ function D:init()
                     owner.km_bad_page = number
                     Image.log("render failed",number)
                     bb:fill(require("ffi/blitbuffer").COLOR_WHITE)
-                    local ui = require("ui/uimanager")
-                    ui:nextTick(function()
-                        ui:show(require("ui/widget/infomessage"):new{ text = "漫画渲染失败，请切换画质或重开章节。" })
-                    end)
+                    if owner.km_failure then owner.km_failure(number) end
                     return
                 end
                 if ok and (number % 10 == 1 or App.config.comic_original) then Image.log("draw",number) end
@@ -163,6 +161,7 @@ function D:invalidatePage(page)
 end
 
 function D:pageKey(page)
+    if page and self.km_standard==page then return "|standard:"..tostring((self.km_versions or {})[page]) end
     local revision = self.km_versions and self.km_versions[page]
     local c=require("km_app").config
     return (require("km_app").config.comic_original and "|original" or "")
@@ -173,6 +172,7 @@ end
 
 -- KOReader's pgdim key is document-wide. Keep only dimensions for the current quality.
 function D:getNativePageDimensions(page)
+    if page==1 and not self.km_worker then require("km_ahead").adopt(self) end
     if self.km_ahead and self.km_ahead.pid and self.km_ahead.n==page then
         require("km_ahead").take(self)
     end

@@ -64,23 +64,32 @@ function C:download(m, dir)
     -- Pin before downloading so cache eviction cannot remove a partly completed offline download.
     F.write(dir .. "/offline", "requested\n")
     for page = 1, #m.pages do self:ensure(m, dir, page) end
+    for page = 1, #m.pages do
+        assert(self:hasPage(dir,page), "下载不完整，请继续下载本章")
+    end
     F.write(dir .. "/offline", "complete\n")
 end
 
-function C:downloadProgress(m, dir)
-    local done, current, bytes = 0, nil, 0
-    for page = 1, #m.pages do
-        if self:hasPage(dir, page) then
-            done = done + 1
-        elseif not current then
-            current = page
-            bytes = lfs.attributes(self:pagePath(dir, page) .. ".part", "size") or 0
+function C:downloadProgress(m, dir, cursor)
+    -- The worker fills holes in ascending order. Only recheck the first hole.
+    cursor = cursor or {}
+    if not cursor.missing then
+        cursor.missing, cursor.index = {}, 1
+        for page=1,#m.pages do
+            if not self:hasPage(dir,page) then table.insert(cursor.missing,page) end
         end
     end
-    return done, #m.pages, current, bytes
+    local list = cursor.missing
+    while list[cursor.index] and self:hasPage(dir,list[cursor.index]) do
+        cursor.index=cursor.index+1
+    end
+    local current=list[cursor.index]
+    local bytes=current and lfs.attributes(self:pagePath(dir,current)..".part","size") or 0
+    return #m.pages-#list+cursor.index-1, #m.pages, current, bytes
 end
 
 function C:stopPrefetch()
+    self.pending_window=nil
     if self.pid then
         local ffiutil = require("ffi/util")
         local pid = self.pid
@@ -114,19 +123,48 @@ function C:stopPrefetch()
     if self.poll then require("ui/uimanager"):unschedule(self.poll); self.poll = nil end
 end
 
-function C:prefetch(m, dir, current)
+function C:window(dir,current,now,free)
+    local prev=self.last_turn
+    if prev and prev.dir==dir and prev.page==current then return prev end
+    local step,fast=1,0
+    if prev and prev.dir==dir and math.abs(current-prev.page)==1 and now-prev.time<30 then
+        step=current-prev.page
+        if step==prev.step and now-prev.time<=1.5 then fast=prev.fast+1 end
+    end
+    local count=step<0 and 2 or fast>=2 and 6 or (self.slow_until or 0)>now and 5 or 3
+    if not free then count=math.min(count,2)
+    elseif free<180 then count=free<96 and 0 or 1 end
+    self.last_turn={dir=dir,page=current,time=now,step=step,fast=fast,count=count}
+    return self.last_turn
+end
+
+function C:fillWindow(m,dir,w)
     if not require("ui/network/manager"):isConnected() then return end
-    if self.pid and not require("ffi/util").isSubProcessDone(self.pid) then return end
-    self:stopPrefetch()
     local pages = {}
-    for page = current + 1, math.min(current + require("km_image").ahead(), #m.pages) do
+    for i=1,w.count do
+        local page=w.page+i*w.step
+        if not m.pages[page] then break end
         if not self:hasPage(dir, page) then pages[#pages + 1] = page end
+    end
+    if self.pid then
+        if self.next_dir and self.prefetch_dir==self.next_dir and not pages[1] then return end
+        if self.prefetch_dir==dir and pages[1] and self.prefetch_pages[pages[1]] then
+            self.pending_window=function() self:fillWindow(m,dir,w) end
+            return
+        end
+        self:stopPrefetch()
     end
     if #pages == 0 then return end
     return self:startPages(m, dir, pages)
 end
 
-function C:startPages(m, dir, pages)
+function C:prefetch(m,dir,current)
+    local w=self:window(dir,current,require("socket").gettime(),require("km_image").memory())
+    self:fillWindow(m,dir,w)
+    return w.step
+end
+
+function C:startPages(m, dir, pages, replace)
     self:stopPrefetch()
     local ffiutil = require("ffi/util")
     local ui = require("ui/uimanager")
@@ -135,13 +173,15 @@ function C:startPages(m, dir, pages)
         for _, page in ipairs(pages) do
             local path = self:pagePath(dir, page)
             local tmp = path .. ".prefetch-" .. child_pid
-            if not self:hasPage(dir, page) then
-                local ok, err = pcall(K.downloadPage, self.config, m.address, m.pages[page], tmp)
-                if ok then
-                    if not os.rename(tmp, path) then os.remove(tmp); break end
-                else
+            if replace or not self:hasPage(dir, page) then
+                local ok, err = pcall(function()
+                    K.downloadPage(self.config, m.address, m.pages[page], tmp)
+                    if replace then require("km_image").validate(tmp,page) end
+                    assert(os.rename(tmp,path),"页面替换失败，请检查存储空间")
+                end)
+                if not ok then
                     F.write(dir .. string.format("/%05d.error",page),tostring(err):gsub("^.-:%d+: ",""))
-                    os.remove(tmp .. ".part"); os.remove(tmp .. ".total"); break
+                    os.remove(tmp);os.remove(tmp .. ".part"); os.remove(tmp .. ".total"); break
                 end
             end
         end
@@ -151,14 +191,20 @@ function C:startPages(m, dir, pages)
     self.prefetch_dir = dir
     self.prefetch_pages = {}
     self.prefetch_order = pages
+    local started=os.time()
     for _, page in ipairs(pages) do self.prefetch_pages[page] = true end
     ui:preventStandby()
     self.poll = function()
+        if self.pid~=pid then return end
         if ffiutil.isSubProcessDone(pid) then
             self.pid, self.poll, self.prefetch_pages, self.prefetch_order = nil, nil, nil, nil
             self.prefetch_dir = nil
             ui:allowStandby()
             self:requestEviction(dir)
+            local pending=self.pending_window
+            self.pending_window=nil
+            if os.time()-started>=#pages*3 then self.slow_until=os.time()+45 end
+            if pending and self:hasPage(dir,pages[#pages]) then pending() end
         else ui:scheduleIn(0.5, self.poll) end
     end
     ui:scheduleIn(0.5, self.poll)
@@ -167,9 +213,9 @@ end
 
 function C:pageError(dir, page) return F.read(dir .. string.format("/%05d.error",page)) end
 
-function C:pageProgress(dir, page)
+function C:pageProgress(dir, page, replace)
     local path = self:pagePath(dir, page)
-    if self:hasPage(dir, page) then
+    if (not replace or (not self.pid and not self:pageError(dir,page))) and self:hasPage(dir, page) then
         local size = lfs.attributes(path, "size")
         return size, size, true
     end
@@ -224,7 +270,7 @@ function C:evict(protected, step)
     for _, e in ipairs(entries) do
         if size <= limit * 1024 * 1024 then break end
         if not e.offline and not F.read(e.dir .. "/offline") and e.dir ~= protected and e.dir ~= self.active_dir
-            and e.dir ~= self.prefetch_dir and e.dir ~= self.opening_dir and e.dir ~= self.download_dir then
+            and e.dir ~= self.prefetch_dir and e.dir ~= self.next_dir and e.dir ~= self.opening_dir and e.dir ~= self.download_dir then
             self:removeDir(e.dir, step); size = size - e.bytes
         end
     end
@@ -265,12 +311,12 @@ end
 
 function C:removeDir(dir, step, allow_offline)
     assert(dir:sub(1, #self.root + 1) == self.root .. "/" and dir:sub(#self.root + 2):match("^%x+$"), "无效缓存目录")
-    assert(dir ~= self.active_dir and dir ~= self.opening_dir and dir ~= self.download_dir, "当前章节正在阅读")
+    assert(dir ~= self.active_dir and dir ~= self.next_dir and dir ~= self.opening_dir and dir ~= self.download_dir, "当前章节正在阅读或预取")
     if dir == self.prefetch_dir then self:stopPrefetch() end
     if lfs.attributes(dir, "mode") ~= "directory" then return end
     for name in lfs.dir(dir) do
         if step then step() end
-        assert(dir ~= self.active_dir and dir ~= self.opening_dir and dir ~= self.download_dir and not (step and not allow_offline and F.read(dir .. "/offline")), "缓存状态已变化，暂停清理")
+        assert(dir ~= self.active_dir and dir ~= self.next_dir and dir ~= self.opening_dir and dir ~= self.download_dir and not (step and not allow_offline and F.read(dir .. "/offline")), "缓存状态已变化，暂停清理")
         if name:match("^%d+%.png") or name:match("^%d+%.error$") or name == "offline" or name == "chapter.kmk" or name == "read-order" then
             assert(os.remove(dir .. "/" .. name), "删除下载失败")
         end

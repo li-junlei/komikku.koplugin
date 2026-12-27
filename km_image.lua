@@ -122,4 +122,27 @@ function M.prepare(doc,path,page,original)
     M.log("scaled "..n.."/8",page)
     return tmp
 end
+-- Called in the download worker, before replacing the only copy on disk.
+function M.validate(path,number)
+    local tmp,image,page={}
+    local ok=pcall(function()
+        local source=M.prepare(tmp,path,number,false)
+        assert(tmp.km_pixels)
+        image=require("ffi/mupdf").openDocument(source)
+        image:setColorRendering(false)
+        page=image:openPage(1)
+        local dc=require("ffi/drawcontext").new()
+        local w,h=page:getSize(dc)
+        assert(w>0 and h>0)
+        dc:setZoom(64/math.max(w,h))
+        local BB=require("ffi/blitbuffer")
+        local bb=BB.new(64,64,BB.TYPE_BB8)
+        page:draw(dc,bb,0,0,0)
+        bb:free()
+    end)
+    if page then pcall(page.close,page) end
+    if image then pcall(image.close,image) end
+    M.clear(tmp)
+    assert(ok,"新图片无法解码，已保留原文件")
+end
 return M
