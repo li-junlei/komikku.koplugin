@@ -58,7 +58,7 @@ def install(Checks):
                 end}}
             local o={ui={getCurrentPage=function()return 2 end},
                 document={is_open=true,km_manifest={pages={1,2,3}},km_bad_page=2},
-                menu=function(_,title,items)assert(#items==4);menus=menus+1 end}
+                menu=function(_,title,items)assert(#items==5);menus=menus+1 end}
             local P=require("km_pageload")
             P.start(o)
             assert(starts==1 and menus==1 and not o.page_wait)

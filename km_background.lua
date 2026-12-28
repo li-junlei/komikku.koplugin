@@ -1,13 +1,13 @@
 local B = {}
 
 -- Silent jobs use a result file: no invisible input trap and no blocking pipe read.
-function B.run(task, root)
+function B.run(task, root, private)
     local ui = require("ui/uimanager")
     local ffiutil = require("ffi/util")
     local F = require("km_files")
     local buffer = require("string.buffer")
     local co = assert(coroutine.running(), "后台任务必须从协程启动")
-    local path = root .. "/sync-result"
+    local path = private and assert(os.tmpname()) or root .. "/sync-result"
     os.remove(path)
     local pid = ffiutil.runInSubProcess(function()
         local ok, value = pcall(task)

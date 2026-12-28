@@ -567,19 +567,19 @@ class Checks(unittest.TestCase):
             plugin.closeMenus=function() end
             plugin:readerContents()
             local toc=menus[#menus].items
-            assert(#toc==24 and not toc[1].select_enabled and toc[4].select_enabled)
-            assert(toc[3].text=='本页修复与重试')
-            assert(toc[9].mandatory=='当前页' and toc[5].text=='第 1 页')
+            assert(#toc==23 and not toc[1].select_enabled and toc[3].select_enabled)
+            assert(toc[2].text=='本页修复与重试')
+            assert(toc[8].mandatory=='当前页' and toc[4].text=='第 1 页')
             package.loaded['ui/event']={new=function(_,name,page) return {name=name,page=page} end}
             local jumped
             plugin.ui.handleEvent=function(_,event) assert(event.name=='GotoPage');jumped=event.page end
-            toc[14].callback();assert(jumped==10)
-            toc[4].callback();assert(events.open=='b')
+            toc[13].callback();assert(jumped==10)
+            toc[3].callback();assert(events.open=='b')
             plugin.chapter=plugin.manga.chapters[2]
             plugin:readerContents();toc=menus[#menus].items
-            assert(toc[1].select_enabled and not toc[4].select_enabled)
+            assert(toc[1].select_enabled and not toc[3].select_enabled)
             toc[1].callback();assert(events.open=='a')
-            toc[2].callback();assert(events.open=='b')
+            assert(toc[2].callback)
             plugin:onCloseDocument()
             assert(plugin.chapter==nil and plugin.manga==nil)
         '''.encode())

@@ -86,7 +86,7 @@ function D:init()
                 if owner.km_bad_page==number and owner.km_failure then owner.km_failure(number) end
                 local status = owner.km_page_status and owner.km_page_status[number]
                 local title = owner.km_bad_page == number and "Image unavailable. Try standard quality." or status == "cancelled" and "Download cancelled" or (status == "failed" and "Page unavailable" or "Loading page...")
-                image = pdf.openDocumentFromText("<html><body><h2>" .. title .. "</h2><p>Wait for the progress dialog, or turn to another page. Retry this chapter from the contents menu.</p></body></html>", "text/html")
+                image = pdf.openDocumentFromText("<html><body><h2>" .. title .. "</h2><p>Wait for the progress dialog, or turn to another page. Use the contents menu to retry this page.</p></body></html>", "text/html")
                 image:layoutDocument(758, 1024, 22)
                 image:setColorRendering(color)
                 page = image:openPage(1)

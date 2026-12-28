@@ -4,10 +4,25 @@ import urllib.parse
 
 
 def install(Checks, backup, chapter, field):
+    def test_settings_cleanup_preserves_descending_and_legacy_read_scope(self):
+        self.lua.execute(b'''
+            local A=require("km_app")
+            for _,old in ipairs({false,true}) do
+                local f={sort="random",descending=true,unread=old,in_progress=false}
+                local cfg={comic_degray=false,library_source="legacy",library_filters=f,
+                    komga_source_id="123",comic_ahead_two=false,other=7}
+                assert(A.migrateConfig(cfg) and not A.migrateConfig(cfg))
+                assert(cfg.comic_degray==nil and cfg.library_source==nil and f.unread==nil)
+                assert(cfg.other==7 and cfg.komga_source_id=="123" and cfg.comic_ahead_two==false)
+                assert(f.sort=="random" and f.descending and f.in_progress==old)
+                assert((f.unread_only==true)==old)
+            end
+        ''')
+
     def test_komga_filter_query_matches_extension_rules(self):
         C = self.lua.eval(b"require('km_catalog')")
         filters = self.lua.table_from({b'kind': b'books', b'collection': b'COL 1', b'search': '中文 + test'.encode(),
-            b'unread': True, b'in_progress': True, b'read': True, b'sort': b'title', b'descending': True,
+            b'unread_only': True, b'in_progress': True, b'read': True, b'sort': b'title', b'descending': True,
             b'library_id': self.lua.table_from([b'L1', b'L2']), b'status': self.lua.table_from([b'ONGOING', b'HIATUS']),
             b'genre': self.lua.table_from(['科幻'.encode()]), b'tag': self.lua.table_from([b'A&B']),
             b'publisher': self.lua.table_from([b'P1']), b'author': self.lua.table_from([
@@ -20,7 +35,7 @@ def install(Checks, backup, chapter, field):
         self.assertEqual(u.path, '/api/v1/collections/COL%201/series')
         self.assertEqual(q['page'], ['2'])
         self.assertEqual(q['size'], ['6'])
-        self.assertEqual(q['read_status'], ['UNREAD', 'IN_PROGRESS', 'IN_PROGRESS', 'READ'])
+        self.assertEqual(q['read_status'], ['UNREAD', 'IN_PROGRESS', 'READ'])
         self.assertEqual(q['library_id'], ['L1,L2'])
         self.assertEqual(q['status'], ['ONGOING,HIATUS'])
         self.assertEqual(q['search'], ['中文 + test'])
@@ -62,9 +77,111 @@ def install(Checks, backup, chapter, field):
         encoded = self.P.float32(1.5)
         self.assertEqual(encoded, struct.pack('<f', 1.5))
 
+    def test_random_library_full_session_unique_and_stable(self):
+        self.lua.execute(b'''
+            local calls=0
+            package.loaded.km_catalog={browse=function(_,f,page,size)
+                calls=calls+1
+                assert(f.genre[1]=="SF" and f.collection=="A")
+                local items={}
+                for i=(page-1)*size+1,math.min(page*size,1116) do
+                    local k=f.sort=="random" and (i*17)%1116+1 or i
+                    items[#items+1]={id=tostring(k)}
+                end
+                return {items=items,total=1116,pages=math.ceil(1116/size)}
+            end}
+            local cfg={library_view="covers"}
+            local r=require("km_random").new(cfg,{sort="random",genre={"SF"},collection="A"})
+            local seen,order={},{}
+            for n=1,186 do
+                if not r:page(n,6) then r:append(r:fetch(cfg,n*6)) end
+                local page=r:page(n,6)
+                assert(page.pages==186 and #page.items==6)
+                for _,m in ipairs(page.items) do
+                    assert(not seen[m.id]);seen[m.id]=true
+                    order[#order+1]=m.id
+                end
+                if n==8 then assert(calls==1) end
+            end
+            assert(#order==1116 and calls<=25)
+            for n=186,1,-1 do
+                local p=r:page(n,6)
+                for i,m in ipairs(p.items) do assert(m.id==order[(n-1)*6+i]) end
+            end
+            assert(r:page(2,50).items[1].id==order[51])
+            assert(#r:page(23,50).items==16)
+        ''')
+
+    def test_random_library_offline_back_refresh_and_filter_change(self):
+        self.lua.execute(b'''
+            local requests,saves,online=0,0,true
+            local cfg={komga_url="https://host",library_view="covers",library_filters={sort="random"}}
+            package.loaded.km_app={config=cfg,saveConfig=function()saves=saves+1 end}
+            package.loaded["ui/uimanager"]={}
+            package.loaded["ui/trapper"]={wrap=function(_,f)f()end}
+            package.loaded["ui/network/manager"]={runWhenConnected=function(_,f)assert(online);f()end,
+                isConnected=function()return online end}
+            local C=require("km_catalog")
+            C.browse=function(_,filters,page,size)
+                requests=requests+1
+                local items={}
+                for i=1,13 do items[i]={id=requests.."-"..i} end
+                return {items=items,total=13,pages=1}
+            end
+            local state={owner={},filters=cfg.library_filters,worker=function(task)return task()end}
+            local L=require("km_library")
+            function state.owner:coverShelf(items,_,_,_,ctx) self.ctx=ctx end
+            L.show(state,1)
+            local first=state.result.items[1]
+            online=false
+            state.owner.ctx.on_page(2)
+            state.owner.ctx.on_page(3)
+            assert(#state.result.items==1)
+            state.owner.ctx.on_page(1)
+            assert(requests==1 and saves==1 and first==state.result.items[1])
+            online=true
+            state.owner.ctx.buttons[4].callback()
+            assert(requests==2 and first~=state.result.items[1])
+            state.filters.search="new"
+            L.show(state,1)
+            cfg.komga_user="other"
+            L.show(state,1)
+            assert(requests==4 and saves==3)
+        ''')
+
+    def test_cover_prefetch_promotion_and_cancellation(self):
+        self.lua.execute(b'''
+            local poll,started,done,killed,refresh=nil,0,{},0,0
+            package.loaded["ui/uimanager"]={scheduleIn=function(_,dt,f) poll=f end}
+            package.loaded["libs/libkoreader-lfs"]={attributes=function()return nil end}
+            package.loaded["km_image"]={memory=function()return 180 end}
+            package.loaded["ffi/util"]={
+                runInSubProcess=function()started=started+1;return started end,
+                terminateSubProcess=function(pid) killed=killed+1;done[pid]=true end,
+                isSubProcessDone=function(pid)return done[pid] end}
+            os.remove=function()end
+            local c=require("km_covers")
+            local a,b={},{}
+            local list={{path="one"},{path="two"},{path="three"},{path="four"}}
+            c.load(a,list,{},nil,true)
+            assert(started==3)
+            a.closed=true
+            c.load(b,list,{},function()refresh=refresh+1 end,true)
+            poll()
+            assert(killed==0 and started==3)
+            done[1],done[2],done[3]=true,true,true
+            poll()
+            assert(started==4 and refresh==0)
+            done[4]=true;poll()
+            assert(refresh==1)
+            c.load(b,list,{},function()error("closed")end,true)
+            b.closed=true;poll();poll()
+            assert(killed==3 and started==7)
+        ''')
+
     def test_library_ui_filters_and_view_modes(self):
         self.lua.execute('''
-            local C={}
+            local C={path=require("km_catalog").path}
             local requests={}
             function C.browse(config,filters,page)
                 requests[#requests+1]=page
@@ -107,8 +224,13 @@ def install(Checks, backup, chapter, field):
                 for _,item in ipairs(owner.items) do if item.text==text then item.callback();return end end
                 error('missing item '..text)
             end
-            click('未读（含阅读中）')
-            assert(App.config.library_filters.unread)
+            assert(owner.items[1].text=='排序' and owner.items[2].text=='倒序')
+            click('倒序');click('排序');click('随机')
+            assert(owner.items[2].text=='✓ 倒序')
+            click('排序');click('字母顺序')
+            assert(owner.items[2].text=='✓ 倒序')
+            click('未读')
+            assert(App.config.library_filters.unread_only and not App.config.library_filters.in_progress)
             click('书库');click('Library');click('返回筛选')
             assert(App.config.library_filters.library_id[1]=='L')
             click('作者 · writer');click('W');click('返回筛选')

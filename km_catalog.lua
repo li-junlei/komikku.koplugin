@@ -44,7 +44,7 @@ function C.path(filters, page, size)
     local query = {}
     local function add(k, v) query[#query + 1] = H.escape(k) .. "=" .. H.escape(tostring(v)) end
     add("search", filters.search or ""); add("page", (page or 1) - 1); add("size", size); add("deleted", "false")
-    if filters.unread then add("read_status", "UNREAD"); add("read_status", "IN_PROGRESS") end
+    if filters.unread_only then add("read_status", "UNREAD") end
     if filters.in_progress then add("read_status", "IN_PROGRESS") end
     if filters.read then add("read_status", "READ") end
     for _, name in ipairs({ "library_id", "status", "genre", "tag", "publisher" }) do
@@ -59,8 +59,8 @@ function C.path(filters, page, size)
     return "/api/v1/" .. path .. "?" .. table.concat(query, "&"), collection and collection ~= "" and "series" or kind
 end
 
-function C.browse(config, filters, page)
-    local size = config.library_view == "covers" and 6 or 50
+function C.browse(config, filters, page, size)
+    size = size or (config.library_view == "covers" and 6 or 50)
     local path, kind = C.path(filters, page, size)
     local result = K.json(config, path)
     assert(type(result.content) == "table" and type(result.totalPages) == "number"
@@ -73,7 +73,8 @@ function C.browse(config, filters, page)
         items[#items + 1] = { title = (item.metadata and item.metadata.title) or item.name or "Komga",
             url = url, key = "catalog:" .. url, kind = kind, id = item.id, chapters = {}, categories = {} }
     end
-    return { items = items, page = page or 1, pages = math.max(1, result.totalPages), page_size = size }
+    return { items = items, page = page or 1, pages = math.max(1, result.totalPages), page_size = size,
+        total = result.totalElements }
 end
 
 function C.options(config)

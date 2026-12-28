@@ -93,7 +93,6 @@ function Plugin:currentComic()
             local current=App:find(manifest.manga_key)
             if current then require("km_library").manage(self,current,worker) end
         end},
-        {text="刷新章节列表", callback=function() require("km_library").refresh(self,m,worker) end},
     })
 end
 
@@ -293,9 +292,12 @@ function Plugin:coverShelf(mangas, category, page, cached_only, context, heading
     local root = App.root .. "/covers"
     require("util").makePath(root)
     local lfs = require("libs/libkoreader-lfs")
-    for _, m in ipairs(selected) do
-        local path = root .. "/" .. require("ffi/sha2").md5((App.config.komga_url or "") .. "\0"
+    local function coverPath(m)
+        return root .. "/" .. require("ffi/sha2").md5((App.config.komga_url or "") .. "\0"
             .. (App.config.komga_user or "") .. "\0" .. (m.url:match("(/api/v1/.*)$") or m.url)) .. ".jpg"
+    end
+    for _, m in ipairs(selected) do
+        local path = coverPath(m)
         local exists = (lfs.attributes(path, "size") or 0) > 0
         if not exists then missing[#missing + 1] = { manga = m, path = path } end
         local read = counts and counts[m.key] or 0
@@ -327,7 +329,6 @@ function Plugin:coverShelf(mangas, category, page, cached_only, context, heading
         on_resume = function() close(); self:resume() end,
         on_select = function(m) close(); if context then context.on_select(m) else self:chapters(m) end end,
         on_closed = function()
-            if grid.cancel_covers then grid.cancel_covers() end
             for i, menu in ipairs(App.menus or {}) do if menu == grid then table.remove(App.menus, i); break end end
         end,
     }
@@ -340,7 +341,15 @@ function Plugin:coverShelf(mangas, category, page, cached_only, context, heading
             if grid.closed or (UIManager.getTopmostVisibleWidget and UIManager:getTopmostVisibleWidget() ~= grid) then return end
             close()
             if context then context.reload() else self:shelf(category,current,true) end
-        end)
+        end,context~=nil)
+    elseif context and context.ahead and #context.ahead>0 and NetworkMgr:isConnected()
+        and (require("km_image").memory() or 0)>=96 then
+        local ahead={}
+        for _,m in ipairs(context.ahead) do
+            local path=coverPath(m)
+            if (lfs.attributes(path,"size") or 0)==0 then ahead[#ahead+1]={manga=m,path=path} end
+        end
+        if #ahead>0 then require("km_covers").load(grid,ahead,App.config,nil,true) end
     end
 end
 
@@ -603,7 +612,6 @@ function Plugin:readerContents()
     local items = {
         { text = "上一章", select_enabled = index and index > 1 or false,
             callback = run(function() self:nextChapter(-1) end) },
-        { text = "重试当前章节", callback = run(function() self:openChapter(self.manga, self.chapter) end) },
         { text = "本页修复与重试", callback = run(function() require("km_pageload").options(self) end) },
         { text = "下一章", select_enabled = index and index < #list or false,
             callback = run(function() self:nextChapter(1) end) },
@@ -657,12 +665,7 @@ function Plugin:settings()
             self:menu("书库连接", {
                 {text="Komga 服务器", callback=function() self:connectionSettings("komga") end},
                 {text="章节命名", callback=function() require("km_library").chapterSettings() end},
-                {text="高级网络设置", callback=function()
-                    self:menu("高级网络设置", {
-                        {text="自定义 CA 证书", callback=function() self:caSetting() end},
-                        {text="同时用于 Komga 和 WebDAV", select_enabled=false},
-                    })
-                end},
+                {text="自定义 CA 证书",mandatory="Komga 和 WebDAV",callback=function() self:caSetting() end},
             })
         end },
         { text="阅读设置", callback=function() require("km_reading").show(self) end },

@@ -1,43 +1,66 @@
--- Only one worker may write cover .part files. Skip intermediate pages on fast swipes.
+-- One writer per path. A turn can promote an in-flight cover to the visible
+-- page without cancelling its HTTP request or racing the same .part file.
 local Covers = {}
 local ui = require("ui/uimanager")
-local ffiutil = require("ffi/util")
+local util = require("ffi/util")
+local lfs = require("libs/libkoreader-lfs")
+local running, current, scheduled = {}, nil, false
 
-function Covers.load(grid,missing,config,refresh)
-    if Covers.running then
-        Covers.next_job = function()
-            if not grid.closed then Covers.load(grid,missing,config,refresh) end
-        end
-        return
-    end
-    local pid = ffiutil.runInSubProcess(function()
-        local download = require("km_komga").downloadCover
-        for _,cover in ipairs(missing) do
-            pcall(download,config,cover.manga,cover.path)
-        end
-    end,false)
-    if not pid then refresh(); return end
-    Covers.running = pid
-    local started,stopping = os.time(),false
-    function grid.cancel_covers()
-        if not stopping and Covers.running == pid then
-            stopping=true
-            ffiutil.terminateSubProcess(pid)
+local function pump()
+    scheduled=false
+    local job=current
+    if job and job.grid.closed then job=nil;current=nil end
+    local active=0
+    for path,task in pairs(running) do
+        if util.isSubProcessDone(task.pid) then
+            running[path]=nil
+            os.remove(path..".part")
+            if job and not task.stopping then job.wanted[path]=nil end
+        else
+            if not task.stopping and (not job or not job.wanted[path] or os.time()-task.start>90) then
+                task.stopping=true
+                util.terminateSubProcess(task.pid)
+                if job then job.wanted[path]=nil end
+            end
+            active=active+1
         end
     end
-    local function poll()
-        if not ffiutil.isSubProcessDone(pid) then
-            if grid.closed or os.time()-started>90 then grid.cancel_covers() end
-            ui:scheduleIn(0.25,poll)
-            return
+    if job then
+        for _,cover in ipairs(job.queue) do
+            if active>=job.limit then break end
+            local path=cover.path
+            if job.wanted[path] and not running[path] then
+                if (lfs.attributes(path,"size") or 0)>0 then
+                    job.wanted[path]=nil
+                else
+                    local pid=util.runInSubProcess(function()
+                        pcall(require("km_komga").downloadCover,job.config,cover.manga,path)
+                    end,false)
+                    if pid then
+                        running[path]={pid=pid,start=os.time()}
+                        active=active+1
+                    else job.wanted[path]=nil end
+                end
+            end
         end
-        grid.cancel_covers = nil
-        for _,cover in ipairs(missing) do os.remove(cover.path..".part") end
-        local job = Covers.next_job
-        Covers.running,Covers.next_job = nil,nil
-        if job then job() end
-        if not grid.closed then refresh() end
+        if not next(job.wanted) then
+            current=nil
+            if job.refresh then job.refresh() end
+        end
     end
-    ui:scheduleIn(0.25,poll)
+    if not scheduled and (current or next(running)) then
+        scheduled=true
+        ui:scheduleIn(.15,pump)
+    end
 end
+
+function Covers.load(grid,missing,config,refresh,online_library)
+    local free=require("km_image").memory() or 0
+    local limit=online_library and (free>=160 and 3 or free>=96 and 2 or 1) or 1
+    local wanted={}
+    for _,cover in ipairs(missing) do wanted[cover.path]=true end
+    current={grid=grid,queue=missing,config=config,refresh=refresh,wanted=wanted,limit=limit}
+    if not scheduled then pump() end
+end
+
 return Covers

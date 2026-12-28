@@ -29,6 +29,9 @@ function P.options(owner)
             if page==doc:getPageCount() then owner:nextChapter(1,true)
             else owner.ui:handleEvent(require("ui/event"):new("GotoPage",page+1)) end
         end)},
+        {text="重新打开当前章节",callback=action(function()
+            owner:openChapter(owner.manga,owner.chapter)
+        end)},
         {text="查看错误详情",callback=action(function()
             require("ui/uimanager"):show(require("ui/widget/infomessage"):new{
                 text=require("km_app").cache:pageError(doc.km_dir,page)

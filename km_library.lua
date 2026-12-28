@@ -62,8 +62,53 @@ function L.open(owner, worker)
     L.show(state, 1)
 end
 
-function L.show(state, page)
-    App.config.library_filters = state.filters; App:saveConfig()
+local function randomPage(state,page,size)
+    local session=state.random
+    local result=session:page(page,size)
+    if not result then return false end
+    state.result=result
+    L.render(state)
+    -- Refill while there are still four cover screens left. Keep the first
+    -- screen cheap; never load the entire library to shuffle it.
+    local remaining=#session.items-result.page*size
+    if remaining<=(size==6 and 24 or 0) and #session.items<session.total
+        and not session.loading and Network:isConnected() then
+        local start=#session.blocks
+        session.loading=true
+        coroutine.wrap(function()
+            local ok,batch=pcall(require("km_background").run,function()
+                return session:fetch(App.config,#session.items+1)
+            end,App.root,true)
+            session.loading=nil
+            if ok and state.random==session and #session.blocks==start then session:append(batch) end
+        end)()
+    end
+    return true
+end
+
+function L.show(state, page, refresh)
+    local config=App.config
+    local key=(config.komga_url or "").."\0"..(config.komga_user or "").."\0"
+        ..C.path(state.filters,1,6)
+    if state.query~=key then
+        config.library_filters=state.filters
+        App:saveConfig()
+        state.query,state.random=key,nil
+    end
+    if state.filters.sort=="random" then
+        local size=config.library_view=="covers" and 6 or 50
+        if refresh then state.random=nil;page=1 end
+        state.random=state.random or require("km_random").new(config,state.filters)
+        local session=state.random
+        if randomPage(state,page,size) then return end
+        local start=#session.blocks
+        request(state.worker,function() return session:fetch(config,page*size) end,function(batch)
+            if state.random~=session then return end
+            if #session.blocks==start then session:append(batch) end
+            if not randomPage(state,page,size) then L.show(state,page) end
+        end,"正在加载随机书目…")
+        return
+    end
     request(state.worker, function() return C.browse(App.config, state.filters, page) end, function(result)
         state.result = result
         L.render(state)
@@ -81,6 +126,7 @@ function L.render(state, cached_only)
     if App.config.library_view == "covers" then
         owner:coverShelf(result.items, nil, nil, cached_only, {
             title = "Komga 书库", page = result.page, pages = result.pages,
+            ahead = result.ahead,
             on_page = function(page) L.show(state, page) end,
             on_list = function() view("list") end,
             on_select = function(m) L.select(state, m) end,
@@ -89,7 +135,7 @@ function L.render(state, cached_only)
                 { text = "列表", callback = function() view("list") end },
                 { text = "搜索", callback = function() L.search(state) end },
                 { text = "筛选", callback = function() L.filters(state) end },
-                { text = "刷新", callback = function() L.show(state, result.page) end },
+                { text = result.ahead and "换一批" or "刷新", callback = function() L.show(state, result.page,true) end },
             },
         })
         return
@@ -99,6 +145,7 @@ function L.render(state, cached_only)
         { text = "搜索：" .. (state.filters.search or ""), callback = function() L.search(state) end },
         { text = "筛选与排序", callback = function() L.filters(state) end },
     }
+    if result.ahead then items[#items+1]={text="换一批",callback=function() L.show(state,1,true) end} end
     for _, m in ipairs(result.items) do
         items[#items + 1] = { text = m.title, callback = function() L.select(state, m) end }
     end
@@ -160,10 +207,18 @@ function L.filters(state)
         return
     end
     local items = {
+        { text = "排序", callback = function()
+            selectOne(state, "排序", "sort", { {name="相关度",value="relevance"}, {name="字母顺序",value="title"},
+                {name="添加日期",value="createdDate"}, {name="更新日期",value="lastModifiedDate"}, {name="随机",value="random"} })
+        end },
+        { text = (state.filters.descending and "✓ " or "").."倒序", callback=function()
+            state.filters.descending=not state.filters.descending
+            L.filters(state)
+        end },
         { text = "应用筛选", callback = function() L.show(state, 1) end },
         { text = "重置筛选", callback = function() state.filters = {}; L.filters(state) end },
     }
-    for _, option in ipairs({ {"unread","未读（含阅读中）"}, {"in_progress","阅读中"}, {"read","已读"}, {"descending","倒序"} }) do
+    for _, option in ipairs({ {"unread_only","未读"}, {"in_progress","阅读中"}, {"read","已读"} }) do
         local key, title = option[1], option[2]
         items[#items + 1] = { text = (state.filters[key] and "✓ " or "") .. title,
             callback = function() state.filters[key] = not state.filters[key]; L.filters(state) end }
@@ -175,10 +230,6 @@ function L.filters(state)
         local options = { {name="无",value=""} }
         for _, c in ipairs(state.options.collections or {}) do options[#options + 1] = {name=c.name,value=c.id} end
         selectOne(state, "合集", "collection", options)
-    end }
-    items[#items + 1] = { text = "排序", callback = function()
-        selectOne(state, "排序", "sort", { {name="相关度",value="relevance"}, {name="字母顺序",value="title"},
-            {name="添加日期",value="createdDate"}, {name="更新日期",value="lastModifiedDate"}, {name="随机",value="random"} })
     end }
     items[#items + 1] = { text = "连载状态", callback = function()
         selectMany(state, "连载状态", "status", { {name="连载中",value="ONGOING"}, {name="已完结",value="ENDED"},
@@ -240,7 +291,7 @@ function L.select(state, item)
             { text = existing and existing.favorite and "管理书架收藏" or "加入书架",
                 callback = function() L.manage(state.owner, target, state.worker) end },
             { text = "简介", callback = function() message(require("km_proto").get(manga.fields, 6, "", 2)) end },
-            { text = "返回书库", callback = function() L.render(state, true) end },
+            { text = "返回书库", callback = function() L.render(state) end },
         })
     end, "正在获取漫画与章节…")
 end

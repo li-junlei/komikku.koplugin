@@ -2,12 +2,26 @@ local F = require("km_files")
 local Sync = require("km_sync")
 local A = {}
 
+function A.migrateConfig(c)
+    local changed=c.comic_degray~=nil or c.library_source~=nil
+    c.comic_degray,c.library_source=nil,nil
+    local f=c.library_filters
+    if f and f.unread~=nil then
+        -- The old "unread" checkbox included partially read books.
+        if f.unread then f.unread_only,f.in_progress=true,true end
+        f.unread=nil
+        changed=true
+    end
+    return changed
+end
+
 function A:init()
     if self.root then return end
     self.root = require("datastorage"):getFullDataDir() .. "/komikku"
     require("util").makePath(self.root)
     self.settings = require("luasettings"):open(require("datastorage"):getSettingsDir() .. "/komikku.lua")
     self.config = self.settings.data
+    if A.migrateConfig(self.config) then self:saveConfig() end
     self.state = require("luasettings"):open(self.root .. "/progress.lua").data
     self.state.pending = self.state.pending or {}
     self.state.local_progress = self.state.local_progress or {}
