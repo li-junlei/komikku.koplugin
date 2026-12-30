@@ -58,10 +58,10 @@ local function verifiedSocket(cafile)
     end
 end
 
-function H.request(config, service, method, address, body, extra, destination, on_headers)
+local function transfer(address,lan,config,service,method,body,extra,destination,on_headers)
     local url = require("socket.url")
     local parsed = url.parse(address)
-    assert(parsed and parsed.scheme == "https" and parsed.host and not parsed.userinfo
+    assert(parsed and parsed.scheme == (lan and "http" or "https") and parsed.host and not parsed.userinfo
         and not address:find("[%z\1-\32\127]"), "请求地址必须为 HTTPS")
     local socketutil = require("socketutil")
     local ltn12 = require("ltn12")
@@ -98,7 +98,12 @@ function H.request(config, service, method, address, body, extra, destination, o
     socketutil:set_timeout(10, timeout)
     local ok, result, code, response_headers = pcall(require("socket.http").request, {
         url = url.build(parsed), method = method, headers = headers, redirect = false,
-        create = verifiedSocket(config.ca_file ~= "" and config.ca_file or "data/ca-bundle.crt"),
+        create = lan and function()
+            -- Reuse the exact connection checked before authentication.
+            return setmetatable({connect=function() return 1 end},{__index=function(_,key)
+                return function(_,...) return lan[key](lan,...) end
+            end})
+        end or verifiedSocket(config.ca_file ~= "" and config.ca_file or "data/ca-bundle.crt"),
         response_headers = on_headers,
         source = body and ltn12.source.string(body) or nil, sink = sink,
     })
@@ -121,6 +126,16 @@ function H.request(config, service, method, address, body, extra, destination, o
     local normalized = {}
     for k, v in pairs(response_headers or {}) do normalized[k:lower()] = v end
     return destination and size or table.concat(parts), code, normalized
+end
+
+function H.request(config,service,method,address,body,extra,destination,on_headers)
+    if service=="komga" and method=="GET" and config.komga_lan_enabled
+        and config.komga_lan_pin and config.komga_lan_url then
+        local value,code,headers=require("km_lan").route(config,address,transfer,
+            config,service,method,body,extra,destination,on_headers)
+        if value then return value,code,headers end
+    end
+    return transfer(address,nil,config,service,method,body,extra,destination,on_headers)
 end
 
 return H

@@ -29,6 +29,9 @@ def install(Checks):
             end
             add('/cache/a/read-order',3,'300');add('/cache/b/read-order',3,'100');add('/cache/c/read-order',3,'200')
             add('/cache/d/offline',1,'pinned')
+            add('/cache/e',0,nil,'directory')
+            add('/cache/f',0,nil,'directory')
+            add('/cache/f/chapter.sdr',0,nil,'directory')
             local entries=C:entries()
             assert(#entries==4 and entries[1].dir=='/cache/b' and entries[1].done==1)
             C.active_dir='/cache/c';C:evict('/cache/a')
@@ -71,6 +74,14 @@ def install(Checks):
             package.loaded['apps/reader/readerui']={instance={document=doc}}
             local owner={menu=function(self,title,items) self.items=items;self.title=title end}
             local S=require('km_storage')
+            local empty={dir='/cache/e',bytes=0,done=0,offline=false}
+            local manifest={dir='/cache/f',bytes=300,done=0,offline=false,manifest={title='Next',pages={{}}}}
+            S.show(owner,false,{empty,manifest})
+            assert(#owner.items==1 and owner.items[1].text=='暂无缓存')
+            S.show(owner,false,{empty,manifest,{dir='/cache/abc12345',bytes=10,done=1,offline=false}})
+            assert(#owner.items==1 and owner.items[1].text:find('abc12345'))
+            S.show(owner,true,{{dir='/cache/d',bytes=1,done=0,offline=true}})
+            assert(owner.items[1].mandatory:find('未完成'))
             S.show(owner);assert(#owner.items==6 and owner.items[1].text=='离线下载' and owner.items[3].mandatory=='0.0 MiB')
             owner.items[2].callback();assert(#owner.items==1 and owner.items[1].mandatory:find('1 / 2'))
             owner.items[1].callback();owner.items[3].callback()

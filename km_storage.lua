@@ -35,18 +35,19 @@ local function covers(step)
     return {bytes=total,files=files}
 end
 
-function S.show(owner, offline, entries, cover)
+function S.show(owner, offline, entries, cover, page)
     if not entries then
         App.cache:runBatched(function(step)
             return {list=App.cache:entries(true,step),cover=offline==nil and covers(step)}
         end,function(ok,value)
-            if ok then S.show(owner,offline,value.list,value.cover) else message(tostring(value)) end
+            if ok then S.show(owner,offline,value.list,value.cover,page) else message(tostring(value)) end
         end)
         return
     end
     local online_bytes, offline_bytes = 0, 0
     for _, e in ipairs(entries) do
-        if e.offline then offline_bytes = offline_bytes + e.bytes else online_bytes = online_bytes + e.bytes end
+        if e.offline then offline_bytes = offline_bytes + e.bytes
+        elseif e.done>0 then online_bytes = online_bytes + e.bytes end
     end
     if offline == nil then
         local limit = App.config.online_cache_limit_mb
@@ -81,22 +82,23 @@ function S.show(owner, offline, entries, cover)
         })
         return
     end
-    local items = {}
+    local items,menu = {}
     for _, e in ipairs(entries) do
-        if e.offline == offline then
+        if e.offline == offline and (offline or e.done>0) then
             local m = e.manifest or {}
             local count = type(m.pages) == "table" and #m.pages or 0
-            local status = e.done .. " / " .. count .. " 页 · " .. size(e.bytes)
+            local status = e.done .. (count>0 and " / "..count or "") .. " 页 · " .. size(e.bytes)
             if e.offline then status = status .. (count > 0 and e.done == count and " · 已完成" or " · 未完成") end
-            items[#items + 1] = { text = m.title or "未知章节", mandatory = status,
-                callback = function() S.entry(owner, e) end }
+            items[#items + 1] = { text = m.title or ("缺少章节信息 · "..e.dir:sub(-8)), mandatory = status,
+                callback = function() S.entry(owner, e,menu and menu.page) end }
         end
     end
     if #items == 0 then items[1] = { text = "暂无缓存", select_enabled = false } end
-    owner:menu(offline and "离线下载" or "阅读缓存", items)
+    menu=owner:menu(offline and "离线下载" or "阅读缓存", items)
+    if page and menu then menu:onGotoPage(math.min(page,menu.page_num)) end
 end
 
-function S.entry(owner, entry)
+function S.entry(owner, entry,page)
     local m = entry.manifest or {}
     local manga, chapter
     if m.manga_key and m.chapter_key then manga, chapter = App:find(m.manga_key, m.chapter_key) end
@@ -104,7 +106,8 @@ function S.entry(owner, entry)
     local readable = chapter and App.cache:directory(chapter.url) == entry.dir
     owner:menu(m.title or "缓存章节", {
         { text = "阅读 / 继续阅读", select_enabled = not not readable,
-            callback = function() if readable then owner:openChapter(manga, chapter) end end },
+            callback = function() if readable then owner:openChapter(manga, chapter,nil,
+                {kind="storage",offline=entry.offline,page=page}) end end },
         { text = "继续下载整章", select_enabled = not not readable,
             callback = function() if readable then owner:download(manga, chapter) end end },
         { text = "删除本章缓存", callback = function()

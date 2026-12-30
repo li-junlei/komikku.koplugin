@@ -1,5 +1,19 @@
 local N = {}
 
+-- Dispatch through the reader's children first, just like the Home gesture.
+-- A home plugin may park the reader or schedule its own close on the next tick.
+function N.home(ui,after)
+    local timer=require("ui/uimanager")
+    ui._komikku_returning=true
+    ui:handleEvent(require("ui/event"):new("Home"))
+    timer:nextTick(function()
+        timer:nextTick(function()
+            ui._komikku_returning=nil
+            after()
+        end)
+    end)
+end
+
 function N.install(ui, document, owner)
     if not document or not document.is_komikku or ui._komikku_navigation then return end
     ui._komikku_navigation = true
@@ -37,6 +51,10 @@ function N.install(ui, document, owner)
     local comic_file = document.file
     function ui:showFileManager(file, selected_files)
         if self.document == document and document.is_open then self:onClose() end
+        if self._komikku_returning and file==comic_file and not selected_files then
+            -- The Home handler owns the overlay. Never navigate to the private cache.
+            return show_file_manager(self,nil)
+        end
         if file ~= comic_file or selected_files
                 or G_reader_settings:readSetting("start_with") ~= "bookshelf" then
             return show_file_manager(self, file, selected_files)

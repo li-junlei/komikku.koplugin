@@ -4,6 +4,37 @@ import urllib.parse
 
 
 def install(Checks, backup, chapter, field):
+    def test_lan_alias_restricts_hosts_and_paths(self):
+        self.lua.execute(b'''
+            local L=require("km_lan")
+            local host,port,url=L.parse("http://192.168.1.2:25600/books/")
+            assert(host=="192.168.1.2" and port==25600 and url=="http://192.168.1.2:25600/books")
+            for _,bad in ipairs({"127.0.0.1:80","172.32.0.1:80","10.1.1.256:80","8.8.8.8:80",
+                "10.0.0.2:0","10.1.2.3:8080@evil","10.0.1.2:80/../a","10.0.0.1:65536"}) do
+                assert(not pcall(L.parse,"http://"..bad))
+            end
+            local c={komga_url="https://server/base"}
+            assert(not L.route(c,"https://server/base2/api/v1/books",error))
+            assert(not L.route(c,"https://other/base/api/v1/books",error))
+        ''')
+
+    def test_lan_route_is_komga_get_only(self):
+        self.lua.execute(b'''
+            local count=0
+            package.loaded.km_lan={route=function(_,address)
+                count=count+1;return "data",200,{}
+            end}
+            package.loaded["socket.url"]={parse=function()error("ordinary transport")end}
+            local H=require("km_http")
+            local c={komga_lan_enabled=true,komga_lan_pin="test",komga_lan_url="alias"}
+            assert(H.request(c,"komga","GET","https://server/api/v1/books")=="data")
+            for _,kind in ipairs({"webdav","github"})do assert(not pcall(H.request,c,kind,"GET","url")) end
+            assert(not pcall(H.request,c,"komga","POST","url"))
+            c.komga_lan_enabled=false
+            assert(not pcall(H.request,c,"komga","GET","url"))
+            assert(count==1)
+        ''')
+
     def test_settings_cleanup_preserves_descending_and_legacy_read_scope(self):
         self.lua.execute(b'''
             local A=require("km_app")

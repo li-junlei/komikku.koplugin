@@ -269,7 +269,7 @@ function Plugin:shelf(category, page, cached_only, downloads)
     for _,m in ipairs(mangas) do
         items[#items+1] = {text=m.title,mandatory=#m.chapters==0 and "待刷新" or
             (counts[m.key] == #m.chapters and "已读完" or counts[m.key].."/"..#m.chapters.." 章"),
-            callback=function() self:chapters(m) end,
+            callback=function() self:chapters(m,require("km_origin").shelf(category,self.shelf_menu and self.shelf_menu.page)) end,
             hold_callback=function() require("km_library").manage(self,m,worker) end}
     end
     if #mangas==0 then
@@ -281,6 +281,7 @@ function Plugin:shelf(category, page, cached_only, downloads)
         items[#items+1]={text="去在线书库找漫画",callback=function() require("km_library").open(self,worker) end}
     end
     self.shelf_menu = self:menu(heading, items)
+    if page and self.shelf_menu then self.shelf_menu:onGotoPage(math.min(page,self.shelf_menu.page_num)) end
 end
 
 function Plugin:coverShelf(mangas, category, page, cached_only, context, heading, counts)
@@ -327,7 +328,7 @@ function Plugin:coverShelf(mangas, category, page, cached_only, context, heading
         on_search = function() close(); require("km_shelf_filter").show(self,category) end,
         on_categories = function() close(); self:categories() end,
         on_resume = function() close(); self:resume() end,
-        on_select = function(m) close(); if context then context.on_select(m) else self:chapters(m) end end,
+        on_select = function(m) close(); if context then context.on_select(m) else self:chapters(m,require("km_origin").shelf(category,current)) end end,
         on_closed = function()
             for i, menu in ipairs(App.menus or {}) do if menu == grid then table.remove(App.menus, i); break end end
         end,
@@ -376,7 +377,7 @@ function Plugin:orderedChapters(m)
     return chapters
 end
 
-function Plugin:chapters(m)
+function Plugin:chapters(m,origin)
     local items, first, active, recent = {}, nil, nil, -1
     local chapters = self:orderedChapters(m)
     local rows = {}
@@ -390,16 +391,16 @@ function Plugin:chapters(m)
             end
         end
         rows[#rows+1] = {text=c.name, mandatory=p.read and "已读" or (p.page>0 and "第 "..(p.page+1).." 页" or nil),
-            callback=function() self:openChapter(m,c) end,
-            hold_callback=function() self:chapterActions(m,c) end}
+            callback=function() self:openChapter(m,c,nil,origin) end,
+            hold_callback=function() self:chapterActions(m,c,origin) end}
     end
     local next_chapter = active or first
     if next_chapter then
         items[#items+1]={text=(active and "继续阅读 · " or "首个未读 · ")..next_chapter.name,
-            callback=function() self:openChapter(m,next_chapter) end}
+            callback=function() self:openChapter(m,next_chapter,nil,origin) end}
     end
     items[#items+1]={text=#chapters==0 and "暂无章节，点此刷新" or "刷新章节",
-        callback=function() require("km_library").refresh(self,m,worker) end}
+        callback=function() require("km_library").refresh(self,m,worker,origin) end}
     items[#items+1]={text=m.favorite and "管理书架收藏" or "加入书架",
         callback=function() require("km_library").manage(self,m,worker) end}
     if #rows>0 then items[#items+1]={text="轻点阅读 · 长按下载或管理缓存",select_enabled=false} end
@@ -407,9 +408,9 @@ function Plugin:chapters(m)
     self:menu(m.title,items)
 end
 
-function Plugin:chapterActions(m, c)
+function Plugin:chapterActions(m, c,origin)
     self:menu(c.name, {
-        { text = "阅读 / 继续阅读", callback = function() self:openChapter(m, c) end },
+        { text = "阅读 / 继续阅读", callback = function() self:openChapter(m, c,nil,origin) end },
         { text = "下载整章（离线阅读）", callback = function() self:download(m, c) end },
         { text = "删除本章下载与图片缓存", callback = function() self:deleteChapter(c) end },
     })
@@ -424,7 +425,7 @@ function Plugin:prepareChapter(m, c, metadata_only)
     return { manifest = manifest, dir = dir, page = page }
 end
 
-function Plugin:openChapter(m, c, edge)
+function Plugin:openChapter(m, c, edge,origin)
     local ready
     local function run()
         Trapper:wrap(function()
@@ -444,6 +445,7 @@ function Plugin:openChapter(m, c, edge)
             settings:flush()
             App.cache:markRead(result.dir)
             App.cache:requestEviction(result.dir)
+            if origin then App.pending_browser={path=path,origin=origin} end
             self:closeMenus()
             if edge then
                 self.ui:switchDocument(path,true,nil,require("km_document"))
@@ -603,6 +605,36 @@ function Plugin:turnChapter(direction)
     return true
 end
 
+function Plugin:currentBook()
+    self:refreshReadingIdentity()
+    local m=self.manga
+    if not m then return end
+    local O=require("km_origin")
+    local o=O.read(m)
+    local label="返回我的书架"
+    if o and o.kind=="library" then label="返回在线书库"
+    elseif o and o.kind=="storage" then label=o.offline and "返回离线下载" or "返回阅读缓存" end
+    self:menu(m.title,{
+        {text="阅读 / 章节列表",callback=function() self:chapters(m) end},
+        {text=m.favorite and "管理收藏" or "加入书架",callback=function()
+            require("km_library").manage(self,m,worker)
+        end},
+        {text="简介",callback=function()
+            local intro=require("km_proto").get(m.fields or {},6,"",2)
+            message(intro~="" and intro or "暂无简介")
+        end},
+        {text="返回阅读",callback=function() self:closeMenus() end},
+        {text=label,callback=function()
+            self:closeMenus()
+            require("km_navigation").home(self.ui,function()
+                local fm=require("apps/filemanager/filemanager").instance
+                local owner=Plugin:extend{ui=fm}
+                if not pcall(O.restore,owner,o,worker) then owner:shelf() end
+            end)
+        end},
+    })
+end
+
 function Plugin:readerContents()
     self:refreshReadingIdentity()
     if not self.chapter then return end
@@ -610,6 +642,7 @@ function Plugin:readerContents()
     for i, c in ipairs(list) do if c.key == self.chapter.key then index = i; break end end
     local function run(fn) return function() self:closeMenus(); fn() end end
     local items = {
+        { text = "当前书籍", callback = run(function() self:currentBook() end) },
         { text = "上一章", select_enabled = index and index > 1 or false,
             callback = run(function() self:nextChapter(-1) end) },
         { text = "本页修复与重试", callback = run(function() require("km_pageload").options(self) end) },
@@ -664,6 +697,7 @@ function Plugin:settings()
         { text="书库连接", callback=function()
             self:menu("书库连接", {
                 {text="Komga 服务器", callback=function() self:connectionSettings("komga") end},
+                {text="Komga 局域网", callback=function() require("km_lan").menu(self,worker) end},
                 {text="章节命名", callback=function() require("km_library").chapterSettings() end},
                 {text="自定义 CA 证书",mandatory="Komga 和 WebDAV",callback=function() self:caSetting() end},
             })
@@ -765,6 +799,10 @@ function Plugin:connectionSettings(service)
                 App.config[service .. "_url"], App.config[service .. "_user"], App.config[service .. "_password"] = base, values[2], values[3]
                 if service == "webdav" then App.config.webdav_folder = values[4] end
                 if service == "webdav" and identity_changed then App.config.komga_source_id = nil end
+                if service=="komga" and identity_changed then
+                    App.config.komga_lan_url,App.config.komga_lan_pin,App.config.komga_lan_enabled=nil,nil,nil
+                    require("km_lan").reset()
+                end
                 App:saveConfig()
                 if identity_changed and service == "webdav" then
                     App.state.shelf_changes = App.state.shelf_changes or {}
@@ -846,6 +884,13 @@ function Plugin:status()
 end
 
 function Plugin:onReaderReady()
+    if self.manga and App.pending_browser then
+        local pending=App.pending_browser
+        App.pending_browser=nil
+        if pending.path==self.document.file and not require("km_origin").save(self.manga,pending.origin) then
+            message("浏览位置保存失败，返回时将打开我的书架。")
+        end
+    end
     if self.document and self.document.is_komikku then App.cache.active_dir = self.document.km_dir end
     if self.document and self.document.is_komikku then UIManager:setDirty(self.ui.dialog, "full") end
     if not self.chapter then return end
@@ -907,12 +952,14 @@ function Plugin:onCloseDocument()
 end
 
 function Plugin:onNetworkConnected()
+    if App.config.komga_lan_enabled then require("km_lan").reset() end
     if self.chapter and App.config.auto_sync ~= false and hasSync() then
         UIManager:nextTick(function() self:sync(nil, true) end)
     end
 end
 
 function Plugin:onResume()
+    if App.config.komga_lan_enabled then require("km_lan").reset() end
     if self.chapter and NetworkMgr:isConnected() then
         self:onNetworkConnected()
         UIManager:nextTick(function()

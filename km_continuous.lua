@@ -68,7 +68,6 @@ function M.plan(owner,page)
             if F.read(path) then
                 job.manifest=cache:manifest(c.url)
             elseif require("ui/network/manager"):isConnected() then
-                require("util").makePath(dir)
                 job.tmp=dir.."/next-"..tostring(job):gsub("%W","")
                 job.pid=util.runInSubProcess(function()
                     -- An unavailable next chapter must not affect the current one.
@@ -76,6 +75,7 @@ function M.plan(owner,page)
                     if not ok or not pages or #pages==0 then return end
                     local bytes=require("json").encode{address=c.url,pages=pages,
                         title=owner.manga.title.." · "..c.name,manga_key=owner.manga.key,chapter_key=c.key}
+                    require("util").makePath(dir)
                     F.write(job.tmp,bytes)
                 end,false)
                 if job.pid then UI:preventStandby();later() end

@@ -30,8 +30,8 @@ function C:manifest(address)
             and #m.pages > 0, "本地章节清单损坏，请删除该章节下载后重试")
         return m, dir
     end
-    util.makePath(dir)
     local m = { address = address, pages = K.pages(self.config, address) }
+    util.makePath(dir)
     F.write(dir .. "/chapter.kmk", require("json").encode(m))
     return m, dir
 end
@@ -251,7 +251,9 @@ function C:entries(metadata, step)
             end
             end
             entry.time = tonumber(F.read(dir .. "/read-order")) or entry.time
-            entries[#entries + 1] = entry
+            -- KOReader can leave chapter.sdr behind after page eviction.
+            -- Keep manifests for maintenance, but ignore directories with no files.
+            if entry.offline or entry.bytes>0 then entries[#entries + 1] = entry end
         end
     end
     table.sort(entries, function(a, b) if a.time == b.time then return a.dir < b.dir end; return a.time < b.time end)

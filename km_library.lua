@@ -86,10 +86,14 @@ local function randomPage(state,page,size)
     return true
 end
 
+function L.query(filters)
+    local config=App.config
+    return (config.komga_url or "").."\0"..(config.komga_user or "").."\0"..C.path(filters,1,6)
+end
+
 function L.show(state, page, refresh)
     local config=App.config
-    local key=(config.komga_url or "").."\0"..(config.komga_user or "").."\0"
-        ..C.path(state.filters,1,6)
+    local key=L.query(state.filters)
     if state.query~=key then
         config.library_filters=state.filters
         App:saveConfig()
@@ -287,7 +291,7 @@ function L.select(state, item)
         local existing = App:find(manga.key)
         local target = existing and #existing.chapters > 0 and existing or manga
         state.owner:menu(manga.title, {
-            { text = "阅读 / 章节列表", callback = function() state.owner:chapters(target) end },
+            { text = "阅读 / 章节列表", callback = function() state.owner:chapters(target,require("km_origin").library(state)) end },
             { text = existing and existing.favorite and "管理书架收藏" or "加入书架",
                 callback = function() L.manage(state.owner, target, state.worker) end },
             { text = "简介", callback = function() message(require("km_proto").get(manga.fields, 6, "", 2)) end },
@@ -355,14 +359,14 @@ function L.manage(owner, m, worker)
     })
 end
 
-function L.refresh(owner, m, worker)
+function L.refresh(owner, m, worker, origin)
     local kind, id = m.url:match("/api/v1/([%w]+)/([%w_-]+)$")
     request(worker,function()
         return C.prepare(App.config,{source=m.source,url=m.url},{kind=kind,id=id,title=m.title})
     end,function(fresh)
         if App.syncing then message("正在同步，请完成后再刷新章节。");return end
         App:remember(fresh)
-        owner:chapters(App:find(fresh.key) or fresh)
+        owner:chapters(App:find(fresh.key) or fresh,origin)
     end,"正在刷新漫画与章节…")
 end
 

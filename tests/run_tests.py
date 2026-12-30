@@ -567,19 +567,63 @@ class Checks(unittest.TestCase):
             plugin.closeMenus=function() end
             plugin:readerContents()
             local toc=menus[#menus].items
-            assert(#toc==23 and not toc[1].select_enabled and toc[3].select_enabled)
-            assert(toc[2].text=='本页修复与重试')
-            assert(toc[8].mandatory=='当前页' and toc[4].text=='第 1 页')
+            assert(#toc==24 and not toc[2].select_enabled and toc[4].select_enabled)
+            assert(toc[1].text=='当前书籍' and toc[3].text=='本页修复与重试')
+            assert(toc[9].mandatory=='当前页' and toc[5].text=='第 1 页')
+            toc[1].callback()
+            local book=menus[#menus].items
+            assert(#book==5 and book[4].text=='返回阅读' and book[5].text=='返回我的书架')
+            do
+                local saved_settings,oldtick=G_reader_settings,ui.nextTick
+                local oldorigin=package.loaded.km_origin
+                local oldfm=package.loaded['apps/filemanager/filemanager']
+                local stack={}
+                G_reader_settings={readSetting=function()return 'bookshelf' end}
+                package.loaded['apps/filemanager/filemanager']={instance={bookshelf={
+                    show=function()table.insert(stack,'bookshelf')end}}}
+                package.loaded.km_origin={read=function()return {kind='library'}end,
+                    restore=function(_,o)assert(o.kind=='library');table.insert(stack,'library')end}
+                doc.file='/cache/chapter.kmk'
+                plugin.ui.document=doc
+                plugin.ui.onClose=function() table.insert(stack,'close') end
+                plugin.ui.showFileManager=function(_,file)assert(file==nil);table.insert(stack,'fm')end
+                require('km_navigation').install(plugin.ui,doc,plugin)
+                ui.nextTick=function(_,f)f()end
+                local original_event=package.loaded['ui/event']
+                package.loaded['ui/event']={new=function(_,name)return name end}
+                local home='bookshelf'
+                plugin.ui.handleEvent=function(self,event)
+                    assert(event=='Home')
+                    if home=='custom' then table.insert(stack,'custom');return true end
+                    self:showFileManager(doc.file)
+                    if home=='bookshelf' then table.insert(stack,'bookshelf') end
+                    return true
+                end
+                plugin:currentBook()
+                local back=menus[#menus].items[5]
+                assert(back.text=='返回在线书库')
+                back.callback()
+                assert(table.remove(stack)=='library' and stack[#stack]=='bookshelf')
+                package.loaded['apps/filemanager/filemanager'].instance.bookshelf=nil
+                home='custom';stack={};back.callback()
+                assert(table.concat(stack,',')=='custom,library')
+                home='native';stack={};back.callback()
+                assert(table.concat(stack,',')=='close,fm,library')
+                package.loaded['ui/event']=original_event
+                G_reader_settings,ui.nextTick=saved_settings,oldtick
+                package.loaded.km_origin=oldorigin
+                package.loaded['apps/filemanager/filemanager']=oldfm
+            end
             package.loaded['ui/event']={new=function(_,name,page) return {name=name,page=page} end}
             local jumped
             plugin.ui.handleEvent=function(_,event) assert(event.name=='GotoPage');jumped=event.page end
-            toc[13].callback();assert(jumped==10)
-            toc[3].callback();assert(events.open=='b')
+            toc[14].callback();assert(jumped==10)
+            toc[4].callback();assert(events.open=='b')
             plugin.chapter=plugin.manga.chapters[2]
             plugin:readerContents();toc=menus[#menus].items
-            assert(toc[1].select_enabled and not toc[3].select_enabled)
-            toc[1].callback();assert(events.open=='a')
-            assert(toc[2].callback)
+            assert(toc[2].select_enabled and not toc[4].select_enabled)
+            toc[2].callback();assert(events.open=='a')
+            assert(toc[3].callback)
             plugin:onCloseDocument()
             assert(plugin.chapter==nil and plugin.manga==nil)
         '''.encode())
